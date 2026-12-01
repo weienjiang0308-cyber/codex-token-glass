@@ -2195,14 +2195,19 @@ internal sealed class TokenStripForm : Form
                 var valueWidth = widths[i] - inset;
                 if (labelPrefix.Length > 0)
                 {
-                    var prefixW = MeasureWidth(graphics, labelPrefix, textFont);
-                    DrawAlignedText(graphics, labelPrefix, textFont,
-                        new Rectangle((int)Math.Round(valueX), bounds.Top, prefixW + 2, bounds.Height),
+                    // Measure only the trimmed label + one exact space advance so we don't double-count
+                    // GDI+ string overhang and steal pixels from the numeric value (which caused "94.1...").
+                    var trimmedPrefix = labelPrefix.TrimEnd();
+                    var prefixW = MeasureWidth(graphics, trimmedPrefix, textFont)
+                        + (float)MeasureSpaceAdvance(graphics, textFont);
+                    DrawAlignedText(graphics, trimmedPrefix, textFont,
+                        new Rectangle((int)Math.Round(valueX), bounds.Top, (int)Math.Ceiling(prefixW) + 4, bounds.Height),
                         _palette.Label, TextAlignment.Near, shadow, metrics);
                     valueX += prefixW;
                     valueWidth = Math.Max(4, valueWidth - prefixW);
                 }
-                var textRect = new Rectangle((int)Math.Round(valueX), bounds.Top, (int)Math.Ceiling(valueWidth), bounds.Height);
+                var actualValueW = MeasureWidth(graphics, drawText, textFont);
+                var textRect = new Rectangle((int)Math.Round(valueX), bounds.Top, (int)Math.Ceiling(Math.Max(valueWidth, actualValueW)) + 4, bounds.Height);
                 if (useShimmer)
                     DrawRainbowShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, phaseOffset, shadow, metrics);
                 else
