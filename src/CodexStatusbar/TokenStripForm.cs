@@ -161,6 +161,17 @@ internal sealed class TokenStripForm : Form
     private bool _glassPressed;
     private Point _glassGrasp;
     private int _capsuleVariantIndex;
+    private float _stripFitScale = 1.15f;
+    internal float StripFitScale => _stripFitScale;
+    internal void SetStripFitScale(float scale)
+    {
+        var clamped = Math.Clamp(scale, 0.85f, 1.25f);
+        if (Math.Abs(_stripFitScale - clamped) < 0.005f) return;
+        _stripFitScale = clamped;
+        _measuredWidths = null;
+        _presentationVersion++;
+        InvalidateSurface();
+    }
     private long _lastSurfaceAudit;
     internal int LastPresentError { get; private set; }
     private long _lastPresentedAt;
@@ -405,7 +416,7 @@ internal sealed class TokenStripForm : Form
         CurrentLayout?.ScalePercent ?? ManualAttachmentRules.DefaultScalePercent;
 
     private Font CreateStripFont(float points) => new(_typeface.Family,
-        (float)(points * _typeface.Points / 9.75), FontStyle.Regular, GraphicsUnit.Point);
+        (float)(points * _typeface.Points / 9.75 * _stripFitScale), FontStyle.Regular, GraphicsUnit.Point);
 
     internal int SetBoundsCoreCallCount { get; private set; }
     internal bool IsEditGestureActive => _editGesture is not null;
@@ -572,7 +583,7 @@ internal sealed class TokenStripForm : Form
     private void SyncSpeedAnimationTimer()
     {
         var needsRolling = _targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05;
-        var shouldRun = Visible && IsHandleCreated && !IsDisposed && (_stripActivityLive || needsRolling);
+        var shouldRun = Visible && IsHandleCreated && !IsDisposed && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
         if (shouldRun && !_speedAnimTimer.Enabled)
         {
             // Cap shimmer/rolling at the monitor's refresh rate (up to 60 Hz for subtle text shimmer).
@@ -630,10 +641,12 @@ internal sealed class TokenStripForm : Form
         // Interruptible iOS-style spring close: when collapsing from an active expanded panel,
         // keep the expanded surface alive while the spring smoothly retracts to 0, and if the user
         // taps again mid-close, reverse cleanly from the current position and velocity.
-        if (wasExpanded && !isExpanded && ClickToExpand && IsHandleCreated && Visible && _panelSpringPos > 0.02)
+        if (wasExpanded && !isExpanded && ClickToExpand && IsHandleCreated && Visible && _panelSpringPos > 0.04)
         {
             _pendingCollapsedLayout = layout;
             _panelSpringTarget = 0d;
+            _speedAnimTimer.Stop();
+            _liquidTimer.Stop();
             _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
             _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
             if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
@@ -647,10 +660,14 @@ internal sealed class TokenStripForm : Form
             {
                 if (!wasExpanded)
                 {
-                    _panelSpringPos = 0d;
+                    _panelSpringPos = 0.08d;
                     _panelSpringVel = 0d;
+                    _panelAnimCache?.Dispose();
+                    _panelAnimCache = null;
                 }
                 _panelSpringTarget = 1d;
+                _speedAnimTimer.Stop();
+                _liquidTimer.Stop();
                 _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
                 _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
                 if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
@@ -708,25 +725,27 @@ internal sealed class TokenStripForm : Form
             : 1d / 60d;
         _panelSpringLastTimestamp = now;
 
-        // Sub-stepped iOS 18 spring physics (stiffness=340, damping=31 -> zeta~0.84) so the
-        // wall-clock motion is mathematically identical at 60 Hz, 120 Hz, 144 Hz, or 240 Hz.
+        // Snappy iOS 18 popover spring (stiffness=850, damping=50 -> zeta~0.86, ~220ms settle),
+        // sub-stepped in <=2ms steps so motion speed is identical at 60/120/144/240 Hz.
         var remaining = dt;
         while (remaining > 0d)
         {
             var step = Math.Min(remaining, 0.002d);
-            var force = (_panelSpringTarget - _panelSpringPos) * 340d;
-            var damping = -_panelSpringVel * 31d;
+            var force = (_panelSpringTarget - _panelSpringPos) * 850d;
+            var damping = -_panelSpringVel * 50d;
             _panelSpringVel += (force + damping) * step;
             _panelSpringPos += _panelSpringVel * step;
             remaining -= step;
         }
 
-        var settled = Math.Abs(_panelSpringTarget - _panelSpringPos) < 0.004 && Math.Abs(_panelSpringVel) < 0.02;
+        var settled = Math.Abs(_panelSpringTarget - _panelSpringPos) < 0.008 && Math.Abs(_panelSpringVel) < 0.04;
         if (settled)
         {
             _panelSpringPos = _panelSpringTarget;
             _panelSpringVel = 0d;
             _panelSpringTimer.Stop();
+            _panelAnimCache?.Dispose();
+            _panelAnimCache = null;
             if (_panelSpringTarget <= 0d && _pendingCollapsedLayout is { } collapsed)
             {
                 _pendingCollapsedLayout = null;
@@ -737,6 +756,7 @@ internal sealed class TokenStripForm : Form
                 ApplyInputRegion(collapsed);
                 UpdateBackdrop();
             }
+            SyncSpeedAnimationTimer();
         }
         InvalidateSurface();
     }
@@ -1439,7 +1459,7 @@ internal sealed class TokenStripForm : Form
                 var p = Math.Clamp(_panelSpringPos, 0d, 1.06d);
                 if (p > 0.01d)
                 {
-                    if (_panelAnimCache is null || _panelAnimCacheSize != size || _panelAnimCacheVersion != _presentationVersion)
+                    if (_panelAnimCache is null || _panelAnimCacheSize != size)
                     {
                         _panelAnimCache?.Dispose();
                         _panelAnimCache = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), PixelFormat.Format32bppPArgb);
@@ -1455,17 +1475,21 @@ internal sealed class TokenStripForm : Form
                         _panelAnimCacheVersion = _presentationVersion;
                     }
                     var panelRect = CurrentLayout.PanelBounds.ToRectangle();
-                    var scale = (float)(0.88d + 0.12d * p);
+                    var scale = (float)(0.92d + 0.08d * p);
                     var unit = CurrentLayout.Dpi / 96d * CurrentLayout.ScalePercent / 100d;
                     var slideSign = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? 1f : -1f;
-                    var slideY = (float)((1d - p) * 26d * unit) * slideSign;
-                    var alpha = (float)Math.Clamp(p * 1.15d, 0d, 1d);
+                    var slideY = (float)((1d - p) * 18d * unit) * slideSign;
+                    var alpha = (float)Math.Clamp(p * 1.25d, 0d, 1d);
                     var pivotX = panelRect.Left + panelRect.Width * 0.5f;
                     var pivotY = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? panelRect.Bottom : panelRect.Top;
                     var destW = panelRect.Width * scale;
                     var destH = panelRect.Height * scale;
                     var destX = pivotX - destW * 0.5f;
                     var destY = (CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? pivotY - destH : pivotY) + slideY;
+                    var prevInterp = graphics.InterpolationMode;
+                    var prevComp = graphics.CompositingQuality;
+                    graphics.InterpolationMode = InterpolationMode.Bilinear;
+                    graphics.CompositingQuality = CompositingQuality.HighSpeed;
                     using var attrs = new ImageAttributes();
                     var matrix = new ColorMatrix { Matrix33 = alpha };
                     attrs.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
@@ -1475,6 +1499,8 @@ internal sealed class TokenStripForm : Form
                         panelRect,
                         GraphicsUnit.Pixel,
                         attrs);
+                    graphics.InterpolationMode = prevInterp;
+                    graphics.CompositingQuality = prevComp;
                 }
             }
         }

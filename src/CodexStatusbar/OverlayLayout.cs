@@ -130,7 +130,7 @@ internal static class OverlayLayoutCalculator
     /// a little breathing room around it without approaching the 28 DIP row height, so the strip
     /// reads as a label rather than as a control.
     /// </summary>
-    public const int CapsuleHeightDip = 22;
+    public const int CapsuleHeightDip = 26;
 
     public static OverlayLayoutResult Calculate(OverlayLayoutRequest request)
     {

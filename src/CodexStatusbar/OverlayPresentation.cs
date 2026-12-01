@@ -247,7 +247,22 @@ internal static class OverlayPresentationBuilder
         parts.Insert(0, status);
         var full = string.Join(" · ", parts);
         var compact = full.Replace("Tokens ", "").Replace("Cache hit ", "Hit ");
-        return [full, compact, compact.Replace(" tok/s", " t/s")];
+        var shortUnit = compact.Replace(" tok/s", " t/s");
+        var variants = new List<string> { full, compact, shortUnit };
+
+        // Anti-squeeze tiers for narrow / half-screen Codex windows: progressively drop secondary
+        // fields so the live speed stays readable without colliding with composer buttons.
+        var speedOnly = parts.FirstOrDefault(p => p.EndsWith(" tok/s", StringComparison.Ordinal));
+        var tokenOnly = parts.FirstOrDefault(p => p.StartsWith("Tokens ", StringComparison.Ordinal))?.Replace("Tokens ", "");
+        if (speedOnly is not null && tokenOnly is not null)
+            variants.Add($"{status} · {speedOnly} · {tokenOnly}");
+        if (speedOnly is not null)
+        {
+            var shortSpeed = speedOnly.Replace(" tok/s", " t/s");
+            variants.Add($"{status} · {shortSpeed}");
+            variants.Add(shortSpeed);
+        }
+        return variants.Distinct(StringComparer.Ordinal).ToArray();
 
     }
 

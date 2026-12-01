@@ -2081,39 +2081,54 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     {
         var dpi = target.HostWindow.Dpi;
         var scale = ManualAttachmentRules.SanitizeScale(_settings.OverlayScalePercent);
-        var widths = _form.MeasureCapsuleWidthsDip();
         var availableDip = AvailableStripWidthDip(target, dock);
 
+        // Adaptive anti-squeeze ladder:
+        // 1) Prefer larger, crisper 1.15x strip when the window has plenty of room (full/compact).
+        // 2) Step down to 1.00x before dropping any fields as the window narrows.
+        // 3) On very narrow windows, progressively trim secondary fields and allow 0.90x so the
+        //    live speed remains visible without ever colliding with Codex's own toolbar buttons.
+        var chosenScale = 1.00f;
         var chosen = -1;
-        for (var index = 0; index < widths.Length; index++)
+        double chosenWidth = 0;
+
+        float[] scaleLadder = [1.15f, 1.00f, 0.90f];
+        foreach (var candidateScale in scaleLadder)
         {
-            if (widths[index] <= availableDip)
+            _form.SetStripFitScale(candidateScale);
+            var widths = _form.MeasureCapsuleWidthsDip();
+            // At 1.15x only accept the rich variants (first 3) so narrowing drops size before dropping data.
+            var maxVariant = candidateScale > 1.05f ? Math.Min(3, widths.Length) : widths.Length;
+            for (var index = 0; index < maxVariant; index++)
             {
-                chosen = index;
-                break;
+                if (widths[index] <= availableDip)
+                {
+                    chosenScale = candidateScale;
+                    chosen = index;
+                    chosenWidth = widths[index];
+                    break;
+                }
             }
+            if (chosen >= 0) break;
         }
 
-        // The budget is assembled from several UI Automation rectangles, and Codex relayouts the whole
-        // composer when its sidebar collapses or expands. During that frame a child's rectangle can
-        // still be the pre-relayout one, which makes the cluster boundary look further left than it is
-        // and the budget look bigger — measured at the 1100 px breakpoint, where it briefly reported
-        // 243 DIP instead of the settled 127. Getting *shorter* on a stale frame is harmless; getting
-        // longer is what would print the full strip over the permission chip, so a level is only ever
-        // raised once the reference rectangle has stopped moving.
+        _form.SetStripFitScale(chosen >= 0 ? chosenScale : 1.00f);
+        var finalWidths = _form.MeasureCapsuleWidthsDip();
+
         var referenceMoved = dock.ReferenceRect != _lastDockReferenceRect;
-        if (referenceMoved && chosen > _responsiveLevel)
+        if (referenceMoved && chosen >= 0 && chosen > _responsiveLevel)
         {
             chosen = _responsiveLevel;
+            if (chosen < finalWidths.Length) chosenWidth = finalWidths[chosen];
         }
 
         _lastDockReferenceRect = dock.ReferenceRect;
 
-        _responsiveLevel = chosen < 0 ? widths.Length : chosen;
-        _form.SetCapsuleVariant(chosen < 0 ? widths.Length - 1 : chosen);
+        _responsiveLevel = chosen < 0 ? finalWidths.Length : chosen;
+        _form.SetCapsuleVariant(chosen < 0 ? finalWidths.Length - 1 : chosen);
         return chosen < 0
             ? null
-            : OverlayLayoutCalculator.GetCapsuleSizeForText(widths[chosen], dpi, scale);
+            : OverlayLayoutCalculator.GetCapsuleSizeForText(chosenWidth, dpi, scale);
     }
 
     /// <summary>The width budget for the strip, in DIP: from the reference leftwards to the composer's own buttons.</summary>
