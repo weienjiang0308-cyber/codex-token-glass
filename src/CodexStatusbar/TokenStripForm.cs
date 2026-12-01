@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
@@ -143,12 +144,13 @@ internal sealed class TokenStripForm : Form
     private (Color Tint, bool Enabled)? _backdropRequest;
     private readonly LiquidBackdropRenderer _liquid = new();
     private readonly UiFrameClock _liquidTimer = new();
-    private readonly System.Windows.Forms.Timer _speedAnimTimer = new() { Interval = 33 };
-    private readonly System.Windows.Forms.Timer _panelSpringTimer = new() { Interval = 16 };
+    private readonly UiFrameClock _speedAnimTimer = new();
+    private readonly UiFrameClock _panelSpringTimer = new();
     private double _panelSpringPos;
     private double _panelSpringVel;
     private double _panelSpringTarget;
-    private long _panelSpringLastTickMs;
+    private long _panelSpringLastTimestamp;
+    private long _speedAnimLastTimestamp;
     private OverlayLayoutResult? _pendingCollapsedLayout;
     private Bitmap? _panelAnimCache;
     private int _panelAnimCacheVersion = -1;
@@ -571,17 +573,31 @@ internal sealed class TokenStripForm : Form
     {
         var needsRolling = _targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05;
         var shouldRun = Visible && IsHandleCreated && !IsDisposed && (_stripActivityLive || needsRolling);
-        if (shouldRun && !_speedAnimTimer.Enabled) _speedAnimTimer.Start();
+        if (shouldRun && !_speedAnimTimer.Enabled)
+        {
+            // Cap shimmer/rolling at the monitor's refresh rate (up to 60 Hz for subtle text shimmer).
+            var hz = Math.Min(DisplayRefreshRate.ForControl(this), 60);
+            _speedAnimTimer.SetTargetRefreshHz(hz);
+            _speedAnimLastTimestamp = Stopwatch.GetTimestamp();
+            _speedAnimTimer.Start();
+        }
         else if (!shouldRun && _speedAnimTimer.Enabled) _speedAnimTimer.Stop();
     }
 
     private void OnSpeedAnimTick()
     {
         if (!Visible || IsDisposed) { _speedAnimTimer.Stop(); return; }
+        var now = Stopwatch.GetTimestamp();
+        var dt = _speedAnimLastTimestamp > 0
+            ? Math.Clamp((now - _speedAnimLastTimestamp) / (double)Stopwatch.Frequency, 0.001d, 0.1d)
+            : 1d / 60d;
+        _speedAnimLastTimestamp = now;
         if (_targetStripTps is double t && _displayStripTps is double d)
         {
+            // Frame-rate independent exponential smoothing (same ~350ms settle at 60Hz or 240Hz).
             var diff = t - d;
-            _displayStripTps = Math.Abs(diff) < 0.08 ? t : d + diff * 0.24;
+            var factor = 1d - Math.Exp(-8.5d * dt);
+            _displayStripTps = Math.Abs(diff) < 0.08 ? t : d + diff * factor;
         }
         if (!_stripActivityLive && (_targetStripTps is null || _displayStripTps is null || Math.Abs(_targetStripTps.Value - _displayStripTps.Value) < 0.05))
         {
@@ -618,7 +634,8 @@ internal sealed class TokenStripForm : Form
         {
             _pendingCollapsedLayout = layout;
             _panelSpringTarget = 0d;
-            _panelSpringLastTickMs = Environment.TickCount64;
+            _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
+            _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
             if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
             return;
         }
@@ -634,7 +651,8 @@ internal sealed class TokenStripForm : Form
                     _panelSpringVel = 0d;
                 }
                 _panelSpringTarget = 1d;
-                _panelSpringLastTickMs = Environment.TickCount64;
+                _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
+                _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
                 if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
             }
             else
@@ -684,15 +702,24 @@ internal sealed class TokenStripForm : Form
             _panelSpringTimer.Stop();
             return;
         }
-        var now = Environment.TickCount64;
-        var dt = Math.Clamp((now - _panelSpringLastTickMs) / 1000d, 0.004d, 0.05d);
-        _panelSpringLastTickMs = now;
+        var now = Stopwatch.GetTimestamp();
+        var dt = _panelSpringLastTimestamp > 0
+            ? Math.Clamp((now - _panelSpringLastTimestamp) / (double)Stopwatch.Frequency, 0.001d, 0.05d)
+            : 1d / 60d;
+        _panelSpringLastTimestamp = now;
 
-        // Critically-damped / slight-overshoot iOS 18 spring (stiffness=340, damping=31 -> zeta~0.84).
-        var force = (_panelSpringTarget - _panelSpringPos) * 340d;
-        var damping = -_panelSpringVel * 31d;
-        _panelSpringVel += (force + damping) * dt;
-        _panelSpringPos += _panelSpringVel * dt;
+        // Sub-stepped iOS 18 spring physics (stiffness=340, damping=31 -> zeta~0.84) so the
+        // wall-clock motion is mathematically identical at 60 Hz, 120 Hz, 144 Hz, or 240 Hz.
+        var remaining = dt;
+        while (remaining > 0d)
+        {
+            var step = Math.Min(remaining, 0.002d);
+            var force = (_panelSpringTarget - _panelSpringPos) * 340d;
+            var damping = -_panelSpringVel * 31d;
+            _panelSpringVel += (force + damping) * step;
+            _panelSpringPos += _panelSpringVel * step;
+            remaining -= step;
+        }
 
         var settled = Math.Abs(_panelSpringTarget - _panelSpringPos) < 0.004 && Math.Abs(_panelSpringVel) < 0.02;
         if (settled)
@@ -2044,7 +2071,7 @@ internal sealed class TokenStripForm : Form
                 }
                 var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
                 if (useShimmer)
-                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, shadow, metrics);
+                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, !isSpeedPart, shadow, metrics);
                 else
                     DrawAlignedText(graphics, drawText, textFont, textRect, partColor, TextAlignment.Near, shadow, metrics);
                 x += (float)widths[i] + gap;
@@ -2101,20 +2128,20 @@ internal sealed class TokenStripForm : Form
             && double.IsFinite(tps) && tps >= 0;
     }
 
-    /// <summary>Continuous iOS 18 semantic speed spectrum: smoothly interpolates across
-    /// coral red (0) -> amber orange (25) -> iOS blue (65) -> emerald green (130) -> mint (220+).</summary>
+    /// <summary>Vibrant Apple Intelligence / iOS 18 high-saturation continuous speed spectrum:
+    /// vivid pink-red (0) -> electric orange (25) -> Apple blue (65) -> vivid emerald (130) -> bright cyan-mint (220+).</summary>
     private static Color SpeedTierColor(double tps, bool dark)
     {
-        var red    = dark ? Color.FromArgb(255, 69, 58)   : Color.FromArgb(215, 44, 32);
-        var amber  = dark ? Color.FromArgb(255, 159, 10)  : Color.FromArgb(201, 106, 0);
+        var red    = dark ? Color.FromArgb(255, 55, 95)   : Color.FromArgb(255, 45, 85);
+        var orange = dark ? Color.FromArgb(255, 149, 0)   : Color.FromArgb(255, 107, 0);
         var blue   = dark ? Color.FromArgb(10, 132, 255)  : Color.FromArgb(0, 122, 255);
-        var green  = dark ? Color.FromArgb(48, 209, 88)   : Color.FromArgb(20, 138, 59);
-        var mint   = dark ? Color.FromArgb(102, 232, 185) : Color.FromArgb(0, 168, 120);
+        var green  = dark ? Color.FromArgb(48, 219, 91)   : Color.FromArgb(0, 200, 83);
+        var cyan   = dark ? Color.FromArgb(50, 235, 210)  : Color.FromArgb(0, 199, 190);
 
-        if (tps <= 25d)  return LerpColor(red, amber, Math.Clamp(tps / 25d, 0d, 1d));
-        if (tps <= 65d)  return LerpColor(amber, blue, (tps - 25d) / 40d);
+        if (tps <= 25d)  return LerpColor(red, orange, Math.Clamp(tps / 25d, 0d, 1d));
+        if (tps <= 65d)  return LerpColor(orange, blue, (tps - 25d) / 40d);
         if (tps <= 130d) return LerpColor(blue, green, (tps - 65d) / 65d);
-        return LerpColor(green, mint, Math.Clamp((tps - 130d) / 90d, 0d, 1d));
+        return LerpColor(green, cyan, Math.Clamp((tps - 130d) / 90d, 0d, 1d));
     }
 
     private static Color LerpColor(Color a, Color b, double t)
@@ -2129,16 +2156,17 @@ internal sealed class TokenStripForm : Form
 
     private static Color PulseColor(Color baseColor, bool dark)
     {
-        var phase = (Environment.TickCount64 % 2200L) / 2200d;
+        var phase = (Stopwatch.GetTimestamp() % (Stopwatch.Frequency * 2)) / (double)(Stopwatch.Frequency * 2);
         var wave = 0.5 - 0.5 * Math.Cos(phase * Math.PI * 2d);
-        var highlight = dark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(110, 210, 255);
-        return LerpColor(baseColor, highlight, wave * (dark ? 0.35 : 0.28));
+        var highlight = dark ? Color.FromArgb(120, 245, 255) : Color.FromArgb(0, 199, 255);
+        return LerpColor(baseColor, highlight, wave * 0.42);
     }
 
-    /// <summary>Draws a smooth Apple-style luminous shimmer gliding horizontally across active text.</summary>
+    /// <summary>Draws a vibrant Apple Intelligence-inspired high-saturation shimmer gliding horizontally
+    /// across active status and speed readouts.</summary>
     private static void DrawShimmerText(
         Graphics graphics, string text, Font font, Rectangle bounds, Color baseColor,
-        bool dark, bool shadow, OverlayRenderMetrics metrics)
+        bool dark, bool rainbowAccent, bool shadow, OverlayRenderMetrics metrics)
     {
         if (bounds.Width <= 4 || bounds.Height <= 0)
         {
@@ -2159,19 +2187,36 @@ internal sealed class TokenStripForm : Form
             graphics.DrawString(text, font, nearBrush, new RectangleF(bounds.X, bounds.Y + offset, bounds.Width, bounds.Height), format);
         }
 
-        // Gliding highlight sweeps left-to-right over a 2.2s cycle.
-        var phase = (float)((Environment.TickCount64 % 2200L) / 2200d);
-        var center = -0.35f + phase * 1.70f;
-        var p0 = Math.Clamp(center - 0.28f, 0.01f, 0.97f);
-        var p1 = Math.Clamp(center, p0 + 0.01f, 0.98f);
-        var p2 = Math.Clamp(center + 0.28f, p1 + 0.01f, 0.99f);
-        var glow = dark
-            ? LerpColor(baseColor, Color.White, 0.55)
-            : LerpColor(baseColor, Color.FromArgb(90, 210, 255), 0.45);
-        using var brush = new LinearGradientBrush(bounds, baseColor, baseColor, LinearGradientMode.Horizontal);
+        // Smooth 2.0s luminous glide driven by high-precision Stopwatch.
+        var periodTicks = Stopwatch.Frequency * 2L;
+        var phase = (float)((Stopwatch.GetTimestamp() % periodTicks) / (double)periodTicks);
+        var center = -0.30f + phase * 1.60f;
+        var p0 = Math.Clamp(center - 0.30f, 0.01f, 0.96f);
+        var p1 = Math.Clamp(center, p0 + 0.01f, 0.97f);
+        var p2 = Math.Clamp(center + 0.30f, p1 + 0.01f, 0.99f);
+
+        Color edge, mid, peak;
+        if (rainbowAccent)
+        {
+            // Apple Intelligence palette: vivid violet -> electric blue -> neon pink/cyan sweep.
+            edge = dark ? Color.FromArgb(10, 132, 255)  : Color.FromArgb(0, 122, 255);
+            mid  = dark ? Color.FromArgb(191, 90, 242)  : Color.FromArgb(175, 82, 222);
+            peak = dark ? Color.FromArgb(255, 55, 95)   : Color.FromArgb(255, 45, 85);
+        }
+        else
+        {
+            // Vibrant speed shimmer: rich saturated base with luminous cyan/pink-gold highlight wave.
+            edge = baseColor;
+            mid  = dark ? LerpColor(baseColor, Color.FromArgb(0, 225, 255), 0.55)
+                        : LerpColor(baseColor, Color.FromArgb(0, 180, 255), 0.50);
+            peak = dark ? Color.FromArgb(255, 255, 255)
+                        : LerpColor(baseColor, Color.FromArgb(255, 45, 140), 0.45);
+        }
+
+        using var brush = new LinearGradientBrush(bounds, edge, edge, LinearGradientMode.Horizontal);
         brush.InterpolationColors = new ColorBlend
         {
-            Colors = new[] { baseColor, baseColor, glow, baseColor, baseColor },
+            Colors = new[] { edge, mid, peak, mid, edge },
             Positions = new[] { 0f, p0, p1, p2, 1f }
         };
         graphics.DrawString(text, font, brush, bounds, format);
