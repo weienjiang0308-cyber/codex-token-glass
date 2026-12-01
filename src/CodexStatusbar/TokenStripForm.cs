@@ -612,24 +612,26 @@ internal sealed class TokenStripForm : Form
         var isExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
         var needsRolling = (_targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05)
             || (_targetStripTokens is double tt && _displayStripTokens is double dt && Math.Abs(tt - dt) >= 0.5)
-            || (_targetStripCachePct is double tc && _displayStripCachePct is double dc && Math.Abs(tc - dc) >= 0.05)
-            || Stopwatch.GetTimestamp() < _tokensPulseUntilTick;
-        // Run strip shimmer & rolling animations ONLY in collapsed strip mode (tiny 22px surface, <0.2ms/frame).
-        // Keeping it paused while the large expanded panel is open eliminates 100% of full-panel flicker.
-        var shouldRun = Visible && IsHandleCreated && !IsDisposed && !isExpanded && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
-        if (shouldRun && !_speedAnimTimer.Enabled)
+            || (_targetStripCachePct is double tc && _displayStripCachePct is double dc && Math.Abs(tc - dc) >= 0.05);
+        // Active task -> rainbow flows in BOTH collapsed strip (up to 60 Hz) and expanded menu (smooth 30 Hz).
+        // Idle (Ready) -> zero shimmer, calm static colors, 0% CPU once numbers settle.
+        var shouldRun = Visible && IsHandleCreated && !IsDisposed && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
+        if (shouldRun)
         {
-            var hz = Math.Min(DisplayRefreshRate.ForControl(this), 60);
+            var hz = isExpanded ? 30 : Math.Min(DisplayRefreshRate.ForControl(this), 60);
             _speedAnimTimer.SetTargetRefreshHz(hz);
-            _speedAnimLastTimestamp = Stopwatch.GetTimestamp();
-            _speedAnimTimer.Start();
+            if (!_speedAnimTimer.Enabled)
+            {
+                _speedAnimLastTimestamp = Stopwatch.GetTimestamp();
+                _speedAnimTimer.Start();
+            }
         }
-        else if (!shouldRun && _speedAnimTimer.Enabled) _speedAnimTimer.Stop();
+        else if (_speedAnimTimer.Enabled) _speedAnimTimer.Stop();
     }
 
     private void OnSpeedAnimTick()
     {
-        if (!Visible || IsDisposed || CurrentLayout?.State == OverlayVisualState.Expanded) { _speedAnimTimer.Stop(); return; }
+        if (!Visible || IsDisposed || _panelSpringTimer.Enabled) { _speedAnimTimer.Stop(); return; }
         var now = Stopwatch.GetTimestamp();
         var dt = _speedAnimLastTimestamp > 0
             ? Math.Clamp((now - _speedAnimLastTimestamp) / (double)Stopwatch.Frequency, 0.001d, 0.1d)
@@ -653,8 +655,7 @@ internal sealed class TokenStripForm : Form
         }
         var stillRolling = (_targetStripTps is double t2 && _displayStripTps is double d2 && Math.Abs(t2 - d2) >= 0.05)
             || (_targetStripTokens is double tt2 && _displayStripTokens is double dt2 && Math.Abs(tt2 - dt2) >= 0.5)
-            || (_targetStripCachePct is double tc2 && _displayStripCachePct is double dc2 && Math.Abs(tc2 - dc2) >= 0.05)
-            || now < _tokensPulseUntilTick;
+            || (_targetStripCachePct is double tc2 && _displayStripCachePct is double dc2 && Math.Abs(tc2 - dc2) >= 0.05);
         if (!_stripActivityLive && !stillRolling)
         {
             _displayStripTps = _targetStripTps;
@@ -662,7 +663,6 @@ internal sealed class TokenStripForm : Form
             _displayStripCachePct = _targetStripCachePct;
             _speedAnimTimer.Stop();
         }
-        // Directly blit the tiny layered strip so 60 FPS shimmer never stalls waiting for WM_PAINT.
         UpdateLayeredSurface();
     }
 
@@ -1891,10 +1891,19 @@ internal sealed class TokenStripForm : Form
             var width=tile.Width-P(24);
             At(tiles[index].Item1,captionFont,left,width,tile.Top+P(22),ios.TextSecondary);
             var value=tiles[index].Item2;
-            var valueColor = tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps)
-                ? SpeedTierColor(tileTps, _palette.Background.GetBrightness() < 0.5f)
-                : ios.TextPrimary;
-            At(value,valueFont,left,width,tile.Top+P(50),valueColor);
+            var isDarkPanel = _palette.Background.GetBrightness() < 0.5f;
+            if (_stripActivityLive && tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps))
+            {
+                var baseCol = SpeedTierColor(tileTps, isDarkPanel);
+                var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, valueFont);
+                var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
+                DrawRainbowShimmerText(g, value, valueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
+                    OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+            }
+            else
+            {
+                At(value,valueFont,left,width,tile.Top+P(50),ios.TextPrimary);
+            }
             if(tiles[index].Item3.Length==0||value=="—")continue;
             var valueWidth=MeasureWidth(g,value,valueFont);
             At(tiles[index].Item3,unitFont,left+valueWidth+P(4),Math.Max(0,width-valueWidth-P(4)),tile.Top+P(50),ios.TextSecondary);
@@ -2135,7 +2144,6 @@ internal sealed class TokenStripForm : Form
                 var hasIcon = isSpeedPart || isTokenPart;
                 var inset = hasIcon ? 20f * scale : 0;
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
-                var isExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
                 var partColor = _palette.Label;
                 var drawText = part;
                 var useShimmer = false;
@@ -2145,32 +2153,38 @@ internal sealed class TokenStripForm : Form
                     var shownTps = _displayStripTps ?? rawTps;
                     var suffix = part.EndsWith("tok/s", StringComparison.Ordinal) ? " tok/s" : " t/s";
                     drawText = shownTps.ToString("0.0", CultureInfo.InvariantCulture) + suffix;
-                    partColor = SpeedTierColor(shownTps, isDark);
-                    useShimmer = _stripActivityLive && !isExpanded;
+                    if (_stripActivityLive)
+                    {
+                        partColor = SpeedTierColor(shownTps, isDark);
+                        useShimmer = true;
+                    }
                 }
                 else if (TryParseCompactTokens(part, out var rawTokens))
                 {
                     var shownTokens = _displayStripTokens ?? rawTokens;
                     var prefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
                     drawText = prefix + MetricFormat.CompactTokens((long)Math.Round(shownTokens));
-                    var baseViolet = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
-                    var glowPink   = isDark ? Color.FromArgb(255, 55, 130) : Color.FromArgb(255, 45, 120);
-                    var pulseLeft = (_tokensPulseUntilTick - Stopwatch.GetTimestamp()) / (double)(Stopwatch.Frequency * 0.65);
-                    partColor = pulseLeft > 0 ? LerpColor(baseViolet, glowPink, Math.Clamp(pulseLeft, 0d, 1d)) : baseViolet;
-                    useShimmer = (_stripActivityLive || pulseLeft > 0) && !isExpanded;
+                    if (_stripActivityLive)
+                    {
+                        partColor = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
+                        useShimmer = true;
+                    }
                 }
                 else if (TryParseCachePercent(part, out var rawPct))
                 {
                     var shownPct = _displayStripCachePct ?? rawPct;
                     var prefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
                     drawText = $"{prefix}{shownPct.ToString("0.0", CultureInfo.InvariantCulture)}%";
-                    partColor = CacheHitColor(shownPct, isDark);
-                    useShimmer = _stripActivityLive && !isExpanded;
+                    if (_stripActivityLive)
+                    {
+                        partColor = CacheHitColor(shownPct, isDark);
+                        useShimmer = true;
+                    }
                 }
-                else if (i == 0 && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
+                else if (i == 0 && _stripActivityLive && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
                 {
                     partColor = isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255);
-                    useShimmer = !isExpanded;
+                    useShimmer = true;
                 }
                 if (hasIcon)
                 {
