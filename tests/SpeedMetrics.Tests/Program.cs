@@ -731,4 +731,23 @@ finally{if(File.Exists(monthPath))File.Delete(monthPath);}
     }
     finally { Directory.Delete(conflictDir, true); }
 }
+// 2026-12-01 codex-ipc absent fallback & pipe probe regressions.
+{
+    Check(!CodexLiveStream.PipeExists("codex-ipc-nonexistent-" + Guid.NewGuid().ToString("N")),
+        "PipeExists returns false without blocking when a named pipe is absent");
+    var fallbackPath = Path.Combine(Path.GetTempPath(), "codex-ipc-fallback-" + Guid.NewGuid().ToString("N") + ".jsonl");
+    try
+    {
+        File.WriteAllText(fallbackPath, Row("event_msg", new { type = "task_started", turn_id = "turn-live" }, 1000) + "\n");
+        using var obs = new SpeedObserver(enableLive: false);
+        var active = obs.Read("thread-fallback", fallbackPath);
+        Check(!active.LiveConnected && active.Streaming && active.Activity == "working",
+            "absent codex-ipc falls back to working during an active turn instead of staying stuck on connecting");
+        File.AppendAllText(fallbackPath, Row("event_msg", new { type = "task_complete", turn_id = "turn-live" }, 2000) + "\n");
+        var done = obs.Read("thread-fallback", fallbackPath);
+        Check(!done.LiveConnected && !done.Streaming && done.Activity == "ready",
+            "absent codex-ipc falls back to ready after task_complete");
+    }
+    finally { if (File.Exists(fallbackPath)) File.Delete(fallbackPath); }
+}
 Console.WriteLine($"RESULT {checks} checks passed");

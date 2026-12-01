@@ -1444,23 +1444,25 @@ internal sealed class TokenStripForm : Form
         // glyph, on its centre line.
         var navCenter=bounds.Top+D(OverlayLayoutCalculator.NavCenterYDip);
         var rootTitle=CodexUi.T(RootTitleChinese,RootTitleEnglish);
-        var titleBounds=new Rectangle(contentLeft,navCenter-D(22),contentWidth-D(SettingsGlyphDip+12),D(44));
-        if(!AppleText.DrawDisplay(graphics,rootTitle,RootTitleFontFile,(float)(RootTitlePixels*unit),titleBounds,ios.TextPrimary))
-        {
-            using var navTitle=CodexUi.UiBoldFont(12.75f*layout.ScalePercent/100f);
-            DrawAlignedText(graphics,rootTitle,navTitle,titleBounds,ios.TextPrimary,TextAlignment.Near,false);
-        }
+        // Match Level-2 SettingsForm's centered iOS 18 navigation bar title so pushing/popping
+        // between Control Panel and Usage Settings feels like one cohesive iOS 18 navigation stack.
+        var titleBounds=new Rectangle(bounds.Left+D(88),navCenter-D(22),bounds.Width-D(176),D(44));
+        using var navTitle=CodexUi.UiBoldFont(12.75f*layout.ScalePercent/100f);
+        DrawAlignedText(graphics,rootTitle,navTitle,titleBounds,ios.TextPrimary,TextAlignment.Center,false);
         DrawSettingsGlyph(graphics,SettingsButtonBounds,unit);
 
         void Section(string text,int y,bool caps=true)=>DrawAlignedText(graphics,CodexUi.English&&caps?text.ToUpperInvariant():text,sectionFont,
             new Rectangle(contentLeft,y,contentWidth,D(18)),ios.TextSecondary,TextAlignment.Near,false);
 
-        var tilesTop=bounds.Top+D(TilesTopDip);
+        var speedHeaderTop=bounds.Top+D(OverlayLayoutCalculator.FirstCardTopDip-24);
+        Section(CodexUi.T("速度","Speed"),speedHeaderTop);
+        var tilesTop=bounds.Top+D(OverlayLayoutCalculator.FirstCardTopDip-2);
         var speedCard=new Rectangle(left,tilesTop,width,D(TilesHeightDip));
         DrawSpeedTiles(graphics,speedCard,unit,ios,sectionFont,cardRadius);
-        // The conversation the figures belong to has a cell of its own: a full-width row closing the
-        // tile grid, one 12 DIP gutter below it, laid out like every other row (label left, value right).
-        var conversationCell=new Rectangle(left,speedCard.Bottom+D(12),width,D(ConversationCellDip));
+        var rowHeight=layout.ExpandedRowHeight;
+        var conversationSectionTop=speedCard.Bottom+D(18);
+        Section(CodexUi.T("当前对话","Conversation"),conversationSectionTop);
+        var conversationCell=new Rectangle(left,conversationSectionTop+D(22),width,rowHeight);
         Ios18Palette.FillRoundedCard(graphics,conversationCell,cardRadius,ios.CardSurface,Color.Transparent,0f);
         var conversationLabel=CodexUi.T("本对话","This chat");
         var conversationLabelWidth=MeasureWidth(graphics,conversationLabel,labelFont)+D(16);
@@ -1489,8 +1491,7 @@ internal sealed class TokenStripForm : Form
             2=>CodexUi.T("耗时","Timing"),
             _=>CodexUi.T("Token 用量","Tokens")
         };
-        var rowHeight=layout.ExpandedRowHeight;
-        var top=conversationCell.Bottom+D(24);
+        var top=conversationCell.Bottom+D(20);
         // Hairlines are filled, not stroked: a 1 px pen on this surface straddles two pixel rows and
         // renders as a faint 2 px smear, and a line to card.Right overshoots the card by one pixel.
         using var separator=new SolidBrush(ios.Separator);
@@ -1511,7 +1512,7 @@ internal sealed class TokenStripForm : Form
                 if(i>start)graphics.FillRectangle(separator,card.Left+D(16),rowTop,card.Width-D(16),hairline);
                 DrawExpandedRow(graphics,rows[i],new Rectangle(card.Left+D(16),rowTop,card.Width-D(32),rowHeight),labelFont,valueFont);
             }
-            top=card.Bottom+D(24);
+            top=card.Bottom+D(20);
             start=end+1;
         }
     }
@@ -1531,8 +1532,8 @@ internal sealed class TokenStripForm : Form
             return double.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out var value)
                 ? value.ToString("N1",CultureInfo.InvariantCulture) : raw;
         }
-        using var valueFont=CodexUi.UiFont(21f*scale/100f,semibold:true);
-        using var unitFont=CodexUi.UiFont(11.25f*scale/100f);
+        using var valueFont=CodexUi.UiFont(18.5f*scale/100f,semibold:true);
+        using var unitFont=CodexUi.UiFont(10.5f*scale/100f);
         void At(string text,Font font,float left,float width,float baseline,Color color)
         {
             var top=baseline-AppleText.BaselineOffset(g,font);
@@ -1542,7 +1543,15 @@ internal sealed class TokenStripForm : Form
         var isSpeed=primary.Field is DisplayField.AverageSpeed or DisplayField.Tps;
         var peak=_presentation.ExpandedRows.FirstOrDefault(r=>r.Field==DisplayField.PeakSpeed)?.Value;
         var coverage=_presentation.TimingCoverage?.Replace("/"," / ",StringComparison.Ordinal);
-        var source=_presentation.TimingSourceText is { Length: > 0 } text ? " · "+text : "";
+        var rawSource=_presentation.TimingSourceText;
+        var shortSource=rawSource switch
+        {
+            "网关精确计时" => "网关",
+            "网关与日志混合" => "混合",
+            "客户端日志估算" => "日志",
+            _ => rawSource
+        };
+        var source=shortSource is { Length: > 0 } text ? " · "+text : "";
         var tiles=new[]
         {
             (isSpeed?CodexUi.T("平均速度","Average speed"):primary.ExpandedLabel,isSpeed?Speed(primary.Value):primary.Value,isSpeed?"tok/s":""),
@@ -1559,12 +1568,12 @@ internal sealed class TokenStripForm : Form
             Ios18Palette.FillRoundedCard(g,tile,radius,ios.CardSurface,Color.Transparent,0f);
             var left=tile.Left+P(16);
             var width=tile.Width-P(24);
-            At(tiles[index].Item1,captionFont,left,width,tile.Top+P(21),ios.TextSecondary);
+            At(tiles[index].Item1,captionFont,left,width,tile.Top+P(22),ios.TextSecondary);
             var value=tiles[index].Item2;
-            At(value,valueFont,left,width,tile.Top+P(48),ios.TextPrimary);
+            At(value,valueFont,left,width,tile.Top+P(50),ios.TextPrimary);
             if(tiles[index].Item3.Length==0||value=="—")continue;
             var valueWidth=MeasureWidth(g,value,valueFont);
-            At(tiles[index].Item3,unitFont,left+valueWidth+P(4),Math.Max(0,width-valueWidth-P(4)),tile.Top+P(48),ios.TextSecondary);
+            At(tiles[index].Item3,unitFont,left+valueWidth+P(4),Math.Max(0,width-valueWidth-P(4)),tile.Top+P(50),ios.TextSecondary);
         }
     }
 
@@ -1575,11 +1584,11 @@ internal sealed class TokenStripForm : Form
     /// <summary>Settings symbol: 26 DIP of ink and no backing shape (the user rejected a circle behind
     /// it, and a caption under it; 22 and 24 were too small, 28 too large), centred on the top-right
     /// corner's centre.</summary>
-    internal const int SettingsGlyphDip = 26;
+    internal const int SettingsGlyphDip = 22;
     /// <summary>The tiles start as far below the settings glyph as the glyph is from the top and right
     /// edges, which puts them one corner diameter from the top whatever the glyph's size.</summary>
     internal const int TilesTopDip = PanelCornerRadiusDip * 2;
-    internal const int TilesHeightDip = 132;
+    internal const int TilesHeightDip = 140;
     /// <summary>Height of the conversation's own cell, one standard row.</summary>
     internal const int ConversationCellDip = 50;
     /// <summary>Text margin shared by every label on the left and by "Done" and row values on the right.</summary>

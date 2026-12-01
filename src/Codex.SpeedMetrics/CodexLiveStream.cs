@@ -163,14 +163,35 @@ public sealed class CodexLiveStream : IDisposable
         }
     }
 
+    public static bool PipeExists(string pipeName)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(@"\\.\pipe\", pipeName).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private async Task Run()
     {
+        var retryDelayMs = 1500;
         while (!_stop.IsCancellationRequested)
         {
+            if (!PipeExists("codex-ipc"))
+            {
+                LastError = "codex-ipc pipe not present";
+                try { await Task.Delay(retryDelayMs, _stop.Token); } catch (OperationCanceledException) { break; }
+                retryDelayMs = Math.Min(30_000, retryDelayMs * 2);
+                continue;
+            }
             try
             {
                 using var pipe = new NamedPipeClientStream(".", "codex-ipc", PipeDirection.InOut, PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(2500, _stop.Token);
+                retryDelayMs = 1500;
                 _pipe = pipe;
                 var request = Guid.NewGuid().ToString();
                 await Send(new { type = "request", requestId = request, sourceClientId = "codex-speed-metrics",
@@ -217,7 +238,8 @@ public sealed class CodexLiveStream : IDisposable
                 _pipe = null; _clientId = null;
                 lock (_gate) { _connected = false; foreach (var state in _states.Values) state.Window.Clear(); }
             }
-            try { await Task.Delay(1500, _stop.Token); } catch (OperationCanceledException) { break; }
+            try { await Task.Delay(retryDelayMs, _stop.Token); } catch (OperationCanceledException) { break; }
+            retryDelayMs = Math.Min(30_000, retryDelayMs * 2);
         }
     }
 

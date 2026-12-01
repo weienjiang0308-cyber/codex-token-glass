@@ -90,7 +90,7 @@ internal static class OverlayLayoutCalculator
     private const int CapsulePanelGapDip = 6;
     private const int CaptionSafetyGapDip = 8;
     private const int TitleLeftReserveDip = 160;
-    internal const int PanelChromeHeightDip = 432;
+    internal const int PanelChromeHeightDip = 468;
     internal const int NormalRowHeightDip = 50;
     private const int MinimumRowHeightDip = 36;
 
@@ -435,12 +435,19 @@ internal static class OverlayLayoutCalculator
         {
             X = Clamp(capsuleScreen.X, minimumCapsuleX, maximumCapsuleX)
         };
-        // Keep the trigger in place while opening. Only the panel shifts when centring it would
-        // cross a monitor edge; short waiting text should not right-align a much wider panel.
+        // Centre the expanded panel horizontally over the chat composer (对话框) when available,
+        // ignoring the left sidebar so the panel sits dead-centre inside the conversation pane.
+        var centerAnchor = request.Dock is { } activeDock && !activeDock.ComposerRect.IsEmpty && activeDock.ComposerRect.Width > 0
+            ? activeDock.ComposerRect
+            : visibleHost;
         var panelLeft = Clamp(
-            capsuleScreen.Left - (panelWidth - capsuleScreen.Width) / 2,
+            centerAnchor.Left + (centerAnchor.Width - panelWidth) / 2,
             workingArea.Left,
             workingArea.Right - panelWidth);
+        var formLeft = Math.Min(panelLeft, capsuleScreen.Left);
+        var formWidth = Math.Max(panelLeft + panelWidth, capsuleScreen.Right) - formLeft;
+        var panelLocalX = panelLeft - formLeft;
+        var capsuleLocalX = capsuleScreen.Left - formLeft;
         var panelGap = ScaleOverlayDip(CapsulePanelGapDip, dpi, scalePercent);
         var availableBelow = workingArea.Bottom - capsuleScreen.Bottom - panelGap;
         if (TryGetPanelSize(
@@ -458,16 +465,16 @@ internal static class OverlayLayoutCalculator
                 ExpansionDirection.Down,
                 dpi,
                 new IntRect(
-                    panelLeft,
+                    formLeft,
                     capsuleScreen.Top,
-                    panelWidth,
+                    formWidth,
                     panelTop + panelHeight - capsuleScreen.Top),
                 new IntRect(
-                    capsuleScreen.Left - panelLeft,
+                    capsuleLocalX,
                     0,
                     capsuleScreen.Width,
                     capsuleScreen.Height),
-                new IntRect(0, panelTop - capsuleScreen.Top, panelWidth, panelHeight),
+                new IntRect(panelLocalX, panelTop - capsuleScreen.Top, panelWidth, panelHeight),
                 rowHeight,
                 scalePercent);
         }
@@ -488,16 +495,16 @@ internal static class OverlayLayoutCalculator
                 ExpansionDirection.Up,
                 dpi,
                 new IntRect(
-                    panelLeft,
+                    formLeft,
                     panelTop,
-                    panelWidth,
+                    formWidth,
                     capsuleScreen.Bottom - panelTop),
                 new IntRect(
-                    capsuleScreen.Left - panelLeft,
+                    capsuleLocalX,
                     panelHeight + panelGap,
                     capsuleScreen.Width,
                     capsuleScreen.Height),
-                new IntRect(0, 0, panelWidth, panelHeight),
+                new IntRect(panelLocalX, 0, panelWidth, panelHeight),
                 rowHeight,
                 scalePercent);
         }

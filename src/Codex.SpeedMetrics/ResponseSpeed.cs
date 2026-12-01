@@ -1117,13 +1117,17 @@ public sealed class SpeedObserver : IDisposable
         if (_enableLive) a = file.ReadInBackground();
         else { file.ReadNew(); a = file.Capture(); }
         var live = _live.Read(threadId);
-        // Live IPC is the authority for current activity; delayed log writes must not mask it.
+        // Live IPC is the authority for current activity when connected; if IPC is absent,
+        // fall back to rollout streaming state instead of staying stuck on "connecting".
+        var activity = live.Connected
+            ? live.Activity
+            : (a?.Streaming == true ? "working" : "ready");
         var average = a is { Milliseconds: > 0 } ? a.Tokens * 1000d / a.Milliseconds : (double?)null;
         return new SpeedReading(threadId, live.Connected ? live.TurnId : a?.TurnId,
             live.Connected ? live.Activity is not ("ready" or "connecting") : a?.Streaming == true, average, a?.Tokens ?? 0,
             a?.Milliseconds ?? 0, a?.Timed ?? 0, a?.Completed ?? 0, a?.LastTps, a?.LastTokens ?? 0,
             a?.LastMilliseconds ?? 0, a?.Peak, null, live.Connected,
-            live.LastOutputAtMs, a?.Partial ?? true, _live.LastError, _live.FramesReceived, _live.TextUpdates, live.ToolRunning, live.Activity,
+            live.LastOutputAtMs, a?.Partial ?? true, _live.LastError, _live.FramesReceived, _live.TextUpdates, live.ToolRunning, activity,
             a?.GatewayMatched ?? 0,
             a?.HiddenReasoning ?? 0,
             a?.BufferedBurst ?? 0,

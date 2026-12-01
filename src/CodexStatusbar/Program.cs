@@ -589,6 +589,22 @@ internal sealed class CodexIpcActiveThreadMonitor : IDisposable
 
         while (!cancellationToken.IsCancellationRequested)
         {
+            if (!Codex.SpeedMetrics.CodexLiveStream.PipeExists("codex-ipc"))
+            {
+                MarkDisconnected("codex-ipc pipe not present");
+                try
+                {
+                    await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                retryDelay = TimeSpan.FromMilliseconds(Math.Min(30_000, retryDelay.TotalMilliseconds * 2));
+                continue;
+            }
+
             try
             {
                 using var pipe = new NamedPipeClientStream(
@@ -663,7 +679,7 @@ internal sealed class CodexIpcActiveThreadMonitor : IDisposable
                 break;
             }
 
-            retryDelay = TimeSpan.FromMilliseconds(Math.Min(5000, retryDelay.TotalMilliseconds * 2));
+            retryDelay = TimeSpan.FromMilliseconds(Math.Min(30_000, retryDelay.TotalMilliseconds * 2));
         }
     }
 
