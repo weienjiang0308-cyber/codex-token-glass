@@ -157,11 +157,16 @@ internal sealed class TokenStripForm : Form
     private Size _panelAnimCacheSize;
     private double? _targetStripTps;
     private double? _displayStripTps;
+    private double? _targetStripTokens;
+    private double? _displayStripTokens;
+    private long _tokensPulseUntilTick;
+    private double? _targetStripCachePct;
+    private double? _displayStripCachePct;
     private bool _stripActivityLive;
     private bool _glassPressed;
     private Point _glassGrasp;
     private int _capsuleVariantIndex;
-    private float _stripFitScale = 1.15f;
+    private float _stripFitScale = 1.00f;
     internal float StripFitScale => _stripFitScale;
     internal void SetStripFitScale(float scale)
     {
@@ -179,6 +184,8 @@ internal sealed class TokenStripForm : Form
     internal void EnsureSurfacePresented()
     {
         if (!Visible || !IsHandleCreated || IsDisposed) return;
+        // Never force-reapply layered styles while the expanded panel is open or animating (avoids flicker).
+        if (_panelSpringTimer.Enabled || CurrentLayout?.State == OverlayVisualState.Expanded) return;
         var now=Environment.TickCount64;
         if (LastPresentError != 0 || now - _lastHealthPresentation > 2000)
         {
@@ -557,6 +564,8 @@ internal sealed class TokenStripForm : Form
     {
         var text = CurrentCapsuleVariantText;
         double? nextTps = null;
+        double? nextTokens = null;
+        double? nextCachePct = null;
         var live = false;
         if (!string.IsNullOrWhiteSpace(text))
         {
@@ -569,7 +578,14 @@ internal sealed class TokenStripForm : Form
                     && TryParseSpeed(p, out var parsed))
                 {
                     nextTps = parsed;
-                    break;
+                }
+                else if (TryParseCompactTokens(p, out var parsedTokens))
+                {
+                    nextTokens = parsedTokens;
+                }
+                else if (TryParseCachePercent(p, out var parsedPct))
+                {
+                    nextCachePct = parsedPct;
                 }
             }
         }
@@ -577,16 +593,32 @@ internal sealed class TokenStripForm : Form
         _targetStripTps = nextTps;
         if (nextTps is null) _displayStripTps = null;
         else if (_displayStripTps is null) _displayStripTps = nextTps;
+
+        if (nextTokens is double nt && _targetStripTokens is double ot && Math.Abs(nt - ot) >= 0.05)
+            _tokensPulseUntilTick = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 650 / 1000;
+        _targetStripTokens = nextTokens;
+        if (nextTokens is null) _displayStripTokens = null;
+        else if (_displayStripTokens is null) _displayStripTokens = nextTokens;
+
+        _targetStripCachePct = nextCachePct;
+        if (nextCachePct is null) _displayStripCachePct = null;
+        else if (_displayStripCachePct is null) _displayStripCachePct = nextCachePct;
+
         SyncSpeedAnimationTimer();
     }
 
     private void SyncSpeedAnimationTimer()
     {
-        var needsRolling = _targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05;
-        var shouldRun = Visible && IsHandleCreated && !IsDisposed && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
+        var isExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
+        var needsRolling = (_targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05)
+            || (_targetStripTokens is double tt && _displayStripTokens is double dt && Math.Abs(tt - dt) >= 0.5)
+            || (_targetStripCachePct is double tc && _displayStripCachePct is double dc && Math.Abs(tc - dc) >= 0.05)
+            || Stopwatch.GetTimestamp() < _tokensPulseUntilTick;
+        // Run strip shimmer & rolling animations ONLY in collapsed strip mode (tiny 22px surface, <0.2ms/frame).
+        // Keeping it paused while the large expanded panel is open eliminates 100% of full-panel flicker.
+        var shouldRun = Visible && IsHandleCreated && !IsDisposed && !isExpanded && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
         if (shouldRun && !_speedAnimTimer.Enabled)
         {
-            // Cap shimmer/rolling at the monitor's refresh rate (up to 60 Hz for subtle text shimmer).
             var hz = Math.Min(DisplayRefreshRate.ForControl(this), 60);
             _speedAnimTimer.SetTargetRefreshHz(hz);
             _speedAnimLastTimestamp = Stopwatch.GetTimestamp();
@@ -597,22 +629,37 @@ internal sealed class TokenStripForm : Form
 
     private void OnSpeedAnimTick()
     {
-        if (!Visible || IsDisposed) { _speedAnimTimer.Stop(); return; }
+        if (!Visible || IsDisposed || CurrentLayout?.State == OverlayVisualState.Expanded) { _speedAnimTimer.Stop(); return; }
         var now = Stopwatch.GetTimestamp();
         var dt = _speedAnimLastTimestamp > 0
             ? Math.Clamp((now - _speedAnimLastTimestamp) / (double)Stopwatch.Frequency, 0.001d, 0.1d)
             : 1d / 60d;
         _speedAnimLastTimestamp = now;
+        var factor = 1d - Math.Exp(-10.0d * dt);
         if (_targetStripTps is double t && _displayStripTps is double d)
         {
-            // Frame-rate independent exponential smoothing (same ~350ms settle at 60Hz or 240Hz).
             var diff = t - d;
-            var factor = 1d - Math.Exp(-8.5d * dt);
             _displayStripTps = Math.Abs(diff) < 0.08 ? t : d + diff * factor;
         }
-        if (!_stripActivityLive && (_targetStripTps is null || _displayStripTps is null || Math.Abs(_targetStripTps.Value - _displayStripTps.Value) < 0.05))
+        if (_targetStripTokens is double tt && _displayStripTokens is double dtVal)
+        {
+            var diff = tt - dtVal;
+            _displayStripTokens = Math.Abs(diff) < Math.Max(1d, tt * 0.0005d) ? tt : dtVal + diff * factor;
+        }
+        if (_targetStripCachePct is double tc && _displayStripCachePct is double dc)
+        {
+            var diff = tc - dc;
+            _displayStripCachePct = Math.Abs(diff) < 0.08 ? tc : dc + diff * factor;
+        }
+        var stillRolling = (_targetStripTps is double t2 && _displayStripTps is double d2 && Math.Abs(t2 - d2) >= 0.05)
+            || (_targetStripTokens is double tt2 && _displayStripTokens is double dt2 && Math.Abs(tt2 - dt2) >= 0.5)
+            || (_targetStripCachePct is double tc2 && _displayStripCachePct is double dc2 && Math.Abs(tc2 - dc2) >= 0.05)
+            || now < _tokensPulseUntilTick;
+        if (!_stripActivityLive && !stillRolling)
         {
             _displayStripTps = _targetStripTps;
+            _displayStripTokens = _targetStripTokens;
+            _displayStripCachePct = _targetStripCachePct;
             _speedAnimTimer.Stop();
         }
         InvalidateSurface();
@@ -689,15 +736,10 @@ internal sealed class TokenStripForm : Form
             _panelSpringTimer.Stop();
         }
 
-        if (isExpanded && !wasExpanded && ClickToExpand && IsHandleCreated && Visible)
+        // Keep legacy liquid timer stopped on the iOS 18 flat panel so it never fights the spring or causes flicker.
+        _liquidTimer.Stop(); _liquid.Clear(); _glassPressed = false;
+        if (!isExpanded)
         {
-            _liquid.Capture(layout.WindowBounds.ToRectangle(), layout.PanelBounds.ToRectangle(), layout.Dpi);
-            if (_liquid.Ready) _liquid.SetButtonBounds(GetSettingsButtonBounds(layout),layout.WindowBounds.ToRectangle().Size);
-            if (_liquid.Ready) _liquidTimer.Start();
-        }
-        else if (!isExpanded)
-        {
-            _liquidTimer.Stop(); _liquid.Clear(); _glassPressed = false;
             _settingsPressed=false;_settingsHovered=false;
         }
         CurrentLayout = layout;
@@ -725,14 +767,14 @@ internal sealed class TokenStripForm : Form
             : 1d / 60d;
         _panelSpringLastTimestamp = now;
 
-        // Snappy iOS 18 popover spring (stiffness=850, damping=50 -> zeta~0.86, ~220ms settle),
+        // Ultra-snappy iOS 18 Control Center spring (stiffness=1800, damping=74 -> zeta~0.87, ~140ms settle),
         // sub-stepped in <=2ms steps so motion speed is identical at 60/120/144/240 Hz.
         var remaining = dt;
         while (remaining > 0d)
         {
             var step = Math.Min(remaining, 0.002d);
-            var force = (_panelSpringTarget - _panelSpringPos) * 850d;
-            var damping = -_panelSpringVel * 50d;
+            var force = (_panelSpringTarget - _panelSpringPos) * 1800d;
+            var damping = -_panelSpringVel * 74d;
             _panelSpringVel += (force + damping) * step;
             _panelSpringPos += _panelSpringVel * step;
             remaining -= step;
@@ -1462,7 +1504,8 @@ internal sealed class TokenStripForm : Form
                     if (_panelAnimCache is null || _panelAnimCacheSize != size)
                     {
                         _panelAnimCache?.Dispose();
-                        _panelAnimCache = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), PixelFormat.Format32bppPArgb);
+                        // Straight ARGB (not PArgb) so GDI+ ImageAttributes ColorMatrix preserves all anti-aliased text cleanly.
+                        _panelAnimCache = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), PixelFormat.Format32bppArgb);
                         using var cg = Graphics.FromImage(_panelAnimCache);
                         cg.SmoothingMode = SmoothingMode.AntiAlias;
                         cg.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -1475,11 +1518,11 @@ internal sealed class TokenStripForm : Form
                         _panelAnimCacheVersion = _presentationVersion;
                     }
                     var panelRect = CurrentLayout.PanelBounds.ToRectangle();
-                    var scale = (float)(0.92d + 0.08d * p);
+                    var scale = (float)(0.88d + 0.12d * p);
                     var unit = CurrentLayout.Dpi / 96d * CurrentLayout.ScalePercent / 100d;
                     var slideSign = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? 1f : -1f;
-                    var slideY = (float)((1d - p) * 18d * unit) * slideSign;
-                    var alpha = (float)Math.Clamp(p * 1.25d, 0d, 1d);
+                    var slideY = (float)((1d - p) * 20d * unit) * slideSign;
+                    var alpha = (float)Math.Clamp(0.25d + 0.75d * p, 0d, 1d);
                     var pivotX = panelRect.Left + panelRect.Width * 0.5f;
                     var pivotY = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? panelRect.Bottom : panelRect.Top;
                     var destW = panelRect.Width * scale;
@@ -2073,21 +2116,41 @@ internal sealed class TokenStripForm : Form
                 var hasIcon = isSpeedPart || isTokenPart;
                 var inset = hasIcon ? 20f * scale : 0;
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
+                var isExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
                 var partColor = _palette.Label;
                 var drawText = part;
                 var useShimmer = false;
+                var rainbowShimmer = false;
                 if (isSpeedPart && TryParseSpeed(part, out var rawTps))
                 {
                     var shownTps = _displayStripTps ?? rawTps;
                     var suffix = part.EndsWith("tok/s", StringComparison.Ordinal) ? " tok/s" : " t/s";
                     drawText = shownTps.ToString("0.0", CultureInfo.InvariantCulture) + suffix;
                     partColor = SpeedTierColor(shownTps, isDark);
-                    useShimmer = _stripActivityLive;
+                    useShimmer = _stripActivityLive && !isExpanded;
+                }
+                else if (TryParseCompactTokens(part, out var rawTokens))
+                {
+                    var shownTokens = _displayStripTokens ?? rawTokens;
+                    var prefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
+                    drawText = prefix + MetricFormat.CompactTokens((long)Math.Round(shownTokens));
+                    var baseIndigo = isDark ? Color.FromArgb(130, 128, 255) : Color.FromArgb(88, 86, 214);
+                    var glowViolet = isDark ? Color.FromArgb(215, 130, 255) : Color.FromArgb(175, 82, 222);
+                    var pulseLeft = (_tokensPulseUntilTick - Stopwatch.GetTimestamp()) / (double)(Stopwatch.Frequency * 0.65);
+                    partColor = pulseLeft > 0 ? LerpColor(baseIndigo, glowViolet, Math.Clamp(pulseLeft, 0d, 1d)) : baseIndigo;
+                }
+                else if (TryParseCachePercent(part, out var rawPct))
+                {
+                    var shownPct = _displayStripCachePct ?? rawPct;
+                    var prefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
+                    drawText = $"{prefix}{Math.Round(shownPct):0}%";
+                    partColor = CacheHitColor(shownPct, isDark);
                 }
                 else if (i == 0 && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
                 {
                     partColor = Ios18Palette.FromOverlay(_palette).Accent;
-                    useShimmer = true;
+                    useShimmer = !isExpanded;
+                    rainbowShimmer = true;
                 }
                 if (hasIcon)
                 {
@@ -2097,7 +2160,7 @@ internal sealed class TokenStripForm : Form
                 }
                 var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
                 if (useShimmer)
-                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, !isSpeedPart, shadow, metrics);
+                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, rainbowShimmer, shadow, metrics);
                 else
                     DrawAlignedText(graphics, drawText, textFont, textRect, partColor, TextAlignment.Near, shadow, metrics);
                 x += (float)widths[i] + gap;
@@ -2152,6 +2215,51 @@ internal sealed class TokenStripForm : Form
         else if (span.EndsWith("t/s", StringComparison.Ordinal)) span = span[..^3].Trim();
         return double.TryParse(span, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out tps)
             && double.IsFinite(tps) && tps >= 0;
+    }
+
+    private static bool TryParseCompactTokens(string text, out double tokens)
+    {
+        tokens = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var span = text.AsSpan().Trim();
+        if (span.StartsWith("Tokens ", StringComparison.Ordinal)) span = span[7..].Trim();
+        else if (span.EndsWith("%", StringComparison.Ordinal) || span.EndsWith("/s", StringComparison.Ordinal)) return false;
+        if (span.Length == 0 || !char.IsDigit(span[0])) return false;
+        var mult = 1d;
+        var last = span[^1];
+        if (last is 'K' or 'k') { mult = 1_000d; span = span[..^1]; }
+        else if (last is 'M' or 'm') { mult = 1_000_000d; span = span[..^1]; }
+        else if (last is 'B' or 'b') { mult = 1_000_000_000d; span = span[..^1]; }
+        if (!double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || !double.IsFinite(val) || val < 0)
+            return false;
+        tokens = val * mult;
+        return true;
+    }
+
+    private static bool TryParseCachePercent(string text, out double percent)
+    {
+        percent = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var span = text.AsSpan().Trim();
+        if (span.StartsWith("Cache hit ", StringComparison.Ordinal)) span = span[10..].Trim();
+        else if (span.StartsWith("Hit ", StringComparison.Ordinal)) span = span[4..].Trim();
+        else return false;
+        if (!span.EndsWith("%", StringComparison.Ordinal)) return false;
+        span = span[..^1].Trim();
+        return double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out percent)
+            && double.IsFinite(percent) && percent >= 0 && percent <= 100;
+    }
+
+    /// <summary>Vibrant Apple iOS 18 semantic color for cache hit rate:
+    /// amber (&lt;50%) -> sky blue (50-85%) -> emerald green (>=85%).</summary>
+    private static Color CacheHitColor(double pct, bool dark)
+    {
+        var amber = dark ? Color.FromArgb(255, 159, 10) : Color.FromArgb(255, 128, 0);
+        var sky   = dark ? Color.FromArgb(90, 200, 250) : Color.FromArgb(0, 145, 255);
+        var green = dark ? Color.FromArgb(50, 215, 75)  : Color.FromArgb(0, 179, 126);
+        if (pct <= 50d) return LerpColor(amber, sky, Math.Clamp(pct / 50d, 0d, 1d));
+        if (pct <= 85d) return LerpColor(sky, green, (pct - 50d) / 35d);
+        return green;
     }
 
     /// <summary>Vibrant Apple Intelligence / iOS 18 high-saturation continuous speed spectrum:

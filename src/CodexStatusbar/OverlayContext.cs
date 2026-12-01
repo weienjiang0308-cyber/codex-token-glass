@@ -2083,23 +2083,18 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         var scale = ManualAttachmentRules.SanitizeScale(_settings.OverlayScalePercent);
         var availableDip = AvailableStripWidthDip(target, dock);
 
-        // Adaptive anti-squeeze ladder:
-        // 1) Prefer larger, crisper 1.15x strip when the window has plenty of room (full/compact).
-        // 2) Step down to 1.00x before dropping any fields as the window narrows.
-        // 3) On very narrow windows, progressively trim secondary fields and allow 0.90x so the
-        //    live speed remains visible without ever colliding with Codex's own toolbar buttons.
+        // Adaptive anti-squeeze ladder: keep the refined native 1.00x size on normal windows,
+        // and progressively trim fields / scale down to 0.90x on narrow windows so it never collides.
         var chosenScale = 1.00f;
         var chosen = -1;
         double chosenWidth = 0;
 
-        float[] scaleLadder = [1.15f, 1.00f, 0.90f];
+        float[] scaleLadder = [1.00f, 0.90f];
         foreach (var candidateScale in scaleLadder)
         {
             _form.SetStripFitScale(candidateScale);
             var widths = _form.MeasureCapsuleWidthsDip();
-            // At 1.15x only accept the rich variants (first 3) so narrowing drops size before dropping data.
-            var maxVariant = candidateScale > 1.05f ? Math.Min(3, widths.Length) : widths.Length;
-            for (var index = 0; index < maxVariant; index++)
+            for (var index = 0; index < widths.Length; index++)
             {
                 if (widths[index] <= availableDip)
                 {
