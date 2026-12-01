@@ -2152,6 +2152,7 @@ internal sealed class TokenStripForm : Form
                 var inset = hasIcon ? 20f * scale : 0;
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
                 var partColor = _palette.Label;
+                var labelPrefix = "";
                 var drawText = part;
                 var useShimmer = false;
                 var phaseOffset = i * 0.14f;
@@ -2166,16 +2167,16 @@ internal sealed class TokenStripForm : Form
                 else if (TryParseCompactTokens(part, out var rawTokens))
                 {
                     var shownTokens = _displayStripTokens ?? rawTokens;
-                    var prefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
-                    drawText = prefix + MetricFormat.CompactTokens((long)Math.Round(shownTokens));
+                    labelPrefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
+                    drawText = MetricFormat.CompactTokens((long)Math.Round(shownTokens));
                     partColor = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
                     useShimmer = _stripActivityLive;
                 }
                 else if (TryParseCachePercent(part, out var rawPct))
                 {
                     var shownPct = _displayStripCachePct ?? rawPct;
-                    var prefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
-                    drawText = $"{prefix}{shownPct.ToString("0.0", CultureInfo.InvariantCulture)}%";
+                    labelPrefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
+                    drawText = $"{shownPct.ToString("0.0", CultureInfo.InvariantCulture)}%";
                     partColor = CacheHitColor(shownPct, isDark);
                     useShimmer = _stripActivityLive;
                 }
@@ -2190,7 +2191,18 @@ internal sealed class TokenStripForm : Form
                     DrawMetricIcon(graphics, isTokenPart,
                         x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, _palette.Label);
                 }
-                var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
+                var valueX = x + inset;
+                var valueWidth = widths[i] - inset;
+                if (labelPrefix.Length > 0)
+                {
+                    var prefixW = MeasureWidth(graphics, labelPrefix, textFont);
+                    DrawAlignedText(graphics, labelPrefix, textFont,
+                        new Rectangle((int)Math.Round(valueX), bounds.Top, prefixW + 2, bounds.Height),
+                        _palette.Label, TextAlignment.Near, shadow, metrics);
+                    valueX += prefixW;
+                    valueWidth = Math.Max(4, valueWidth - prefixW);
+                }
+                var textRect = new Rectangle((int)Math.Round(valueX), bounds.Top, (int)Math.Ceiling(valueWidth), bounds.Height);
                 if (useShimmer)
                     DrawRainbowShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, phaseOffset, shadow, metrics);
                 else
