@@ -148,7 +148,17 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _modeLabel = background ? "background" : "interactive";
         _sessionRoot = sessionRoot;
         _visibleMonitor = new VisibleConversationMonitor(()=>_currentTarget?.HostWindow.Handle??0,StateDatabase.ResolvePathForSessionsRoot(sessionRoot),()=>_routeMonitor.GetStatus().ThreadId);
-        _routeTimer.Tick+=(_,_)=> { ApplyVisibleRoute(); RequestBackgroundPoll(); ApplyComposerPopupState(); };
+        _routeTimer.Tick+=(_,_)=>
+        {
+            if (_form.Visible && !_manualAttachment.IsEditing && !CodexWindowLocator.TryGetForegroundCodexTarget(out _))
+            {
+                CollapseAndHide();
+                return;
+            }
+            ApplyVisibleRoute();
+            RequestBackgroundPoll();
+            ApplyComposerPopupState();
+        };
         _statistics = new UsageStatisticsService(sessionRoot);
         _executablePath = StartupCommandLine.ResolveExecutablePath();
 
@@ -1676,6 +1686,17 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     /// </summary>
     private void PlaceStrip(CodexWindowTarget target, bool fastPath)
     {
+        if (!_manualAttachment.IsEditing
+            && (_manuallyHidden || !_lifecycle.SubsystemsRunning || !CodexWindowLocator.TryGetForegroundCodexTarget(out var liveForeground)))
+        {
+            CollapseAndHide();
+            return;
+        }
+        if (!_manualAttachment.IsEditing && CodexWindowLocator.TryGetForegroundCodexTarget(out var freshTarget))
+        {
+            target = freshTarget;
+            _currentTarget = freshTarget;
+        }
         _form.RestorePopupLayer();
         // Docked mode replaces the manual position model entirely: the placement comes from the live
         // UI Automation rectangle, never from a saved coordinate.
@@ -2619,6 +2640,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     {
         _interaction.CollapseForHostChange();
         StopOutsideClickPolling();
+        _currentTarget = null;
         if (_statisticsForm is { IsDisposed: false } stats)
         {
             try { stats.Close(); } catch (ObjectDisposedException) { }

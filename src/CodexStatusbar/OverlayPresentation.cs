@@ -229,7 +229,10 @@ internal static class OverlayPresentationBuilder
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var parts = new List<string>();
-        if (snapshot.Tps is double rate && rate >= 0 && double.IsFinite(rate))
+        // Prefer the latest response's speed on the live strip so the readout visibly reacts to
+        // each new burst instead of appearing frozen at a long-session cumulative average.
+        var stripSpeed = snapshot.LastResponseTps ?? snapshot.Tps;
+        if (stripSpeed is double rate && rate >= 0 && double.IsFinite(rate))
             parts.Add($"{rate.ToString("0.0", CultureInfo.InvariantCulture)} tok/s");
         if (snapshot.HasUsage) parts.Add("Tokens " + MetricFormat.CompactTokens(
             snapshot.InputTokens + snapshot.OutputTokens > 0 ? snapshot.InputTokens + snapshot.OutputTokens : snapshot.TotalTokens));

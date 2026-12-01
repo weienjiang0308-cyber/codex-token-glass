@@ -1570,7 +1570,10 @@ internal sealed class TokenStripForm : Form
             var width=tile.Width-P(24);
             At(tiles[index].Item1,captionFont,left,width,tile.Top+P(22),ios.TextSecondary);
             var value=tiles[index].Item2;
-            At(value,valueFont,left,width,tile.Top+P(50),ios.TextPrimary);
+            var valueColor = tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps)
+                ? SpeedTierColor(tileTps, _palette.Background.GetBrightness() < 0.5f)
+                : ios.TextPrimary;
+            At(value,valueFont,left,width,tile.Top+P(50),valueColor);
             if(tiles[index].Item3.Length==0||value=="—")continue;
             var valueWidth=MeasureWidth(g,value,valueFont);
             At(tiles[index].Item3,unitFont,left+valueWidth+P(4),Math.Max(0,width-valueWidth-P(4)),tile.Top+P(50),ios.TextSecondary);
@@ -1806,14 +1809,25 @@ internal sealed class TokenStripForm : Form
             for (var i = 0; i < pieces.Length; i++)
             {
                 var part = pieces[i];
-                var hasIcon = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal)
-                    || part.StartsWith("Tokens ", StringComparison.Ordinal);
+                var isSpeedPart = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal);
+                var isTokenPart = part.StartsWith("Tokens ", StringComparison.Ordinal);
+                var hasIcon = isSpeedPart || isTokenPart;
                 var inset = hasIcon ? 20f * scale : 0;
-                if (hasIcon) DrawMetricIcon(graphics, part.StartsWith("Tokens ", StringComparison.Ordinal),
-                    x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, _palette.Label);
+                var isDark = _palette.Background.GetBrightness() < 0.5f;
+                var partColor = _palette.Label;
+                if (isSpeedPart && TryParseSpeed(part, out var stripTps))
+                {
+                    partColor = SpeedTierColor(stripTps, isDark);
+                }
+                else if (i == 0 && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
+                {
+                    partColor = Ios18Palette.FromOverlay(_palette).Accent;
+                }
+                if (hasIcon) DrawMetricIcon(graphics, isTokenPart,
+                    x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, partColor);
                 DrawAlignedText(graphics, part, textFont,
                     new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height),
-                    _palette.Label, TextAlignment.Near, shadow, metrics);
+                    partColor, TextAlignment.Near, shadow, metrics);
                 x += (float)widths[i] + gap;
             }
             return;
@@ -1856,6 +1870,27 @@ internal sealed class TokenStripForm : Form
             shadow,
             metrics);
     }
+
+    private static bool TryParseSpeed(string text, out double tps)
+    {
+        tps = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var span = text.AsSpan().Trim();
+        if (span.EndsWith("tok/s", StringComparison.Ordinal)) span = span[..^5].Trim();
+        else if (span.EndsWith("t/s", StringComparison.Ordinal)) span = span[..^3].Trim();
+        return double.TryParse(span, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out tps)
+            && double.IsFinite(tps) && tps >= 0;
+    }
+
+    /// <summary>iOS 18 semantic speed tiers: green (fast >=120), blue (smooth 60-119),
+    /// amber (moderate 25-59), red (slow &lt;25), tuned for crisp contrast in both themes.</summary>
+    private static Color SpeedTierColor(double tps, bool dark) => tps switch
+    {
+        >= 120d => dark ? Color.FromArgb(48, 209, 88)  : Color.FromArgb(20, 138, 59),
+        >= 60d  => dark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255),
+        >= 25d  => dark ? Color.FromArgb(255, 159, 10) : Color.FromArgb(201, 106, 0),
+        _       => dark ? Color.FromArgb(255, 69, 58)  : Color.FromArgb(215, 44, 32)
+    };
 
     /// <summary>The strip's leading glyph, split from the numbers so it can be drawn at its own size.</summary>
     internal static (string Icon, string Body) SplitLeadingIcon(string text)
