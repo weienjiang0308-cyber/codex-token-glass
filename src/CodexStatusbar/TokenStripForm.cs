@@ -143,6 +143,19 @@ internal sealed class TokenStripForm : Form
     private (Color Tint, bool Enabled)? _backdropRequest;
     private readonly LiquidBackdropRenderer _liquid = new();
     private readonly UiFrameClock _liquidTimer = new();
+    private readonly System.Windows.Forms.Timer _speedAnimTimer = new() { Interval = 33 };
+    private readonly System.Windows.Forms.Timer _panelSpringTimer = new() { Interval = 16 };
+    private double _panelSpringPos;
+    private double _panelSpringVel;
+    private double _panelSpringTarget;
+    private long _panelSpringLastTickMs;
+    private OverlayLayoutResult? _pendingCollapsedLayout;
+    private Bitmap? _panelAnimCache;
+    private int _panelAnimCacheVersion = -1;
+    private Size _panelAnimCacheSize;
+    private double? _targetStripTps;
+    private double? _displayStripTps;
+    private bool _stripActivityLive;
     private bool _glassPressed;
     private Point _glassGrasp;
     private int _capsuleVariantIndex;
@@ -163,7 +176,16 @@ internal sealed class TokenStripForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (Visible) { _blittedPresentationVersion = -1; UpdateLayeredSurface(); }
+        if (Visible) { _blittedPresentationVersion = -1; UpdateLayeredSurface(); SyncSpeedAnimationTimer(); }
+        else
+        {
+            _speedAnimTimer.Stop();
+            _panelSpringTimer.Stop();
+            _pendingCollapsedLayout = null;
+            _panelSpringPos = CurrentLayout?.State == OverlayVisualState.Expanded ? 1d : 0d;
+            _panelSpringVel = 0d;
+            _panelSpringTarget = _panelSpringPos;
+        }
     }
     private Region? _inputRegion;
 
@@ -207,6 +229,8 @@ internal sealed class TokenStripForm : Form
             InvalidateSurface();
             if (!_liquid.NeedsFrame) _liquidTimer.Stop();
         };
+        _speedAnimTimer.Tick += (_, _) => OnSpeedAnimTick();
+        _panelSpringTimer.Tick += (_, _) => OnPanelSpringTick();
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
@@ -512,6 +536,58 @@ internal sealed class TokenStripForm : Form
     {
         ArgumentNullException.ThrowIfNull(presentation);
         _presentation = presentation;
+        UpdateSpeedAnimationTargets();
+        InvalidateSurface();
+    }
+
+    private void UpdateSpeedAnimationTargets()
+    {
+        var text = CurrentCapsuleVariantText;
+        double? nextTps = null;
+        var live = false;
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var pieces = text.Split(" · ", StringSplitOptions.None);
+            if (pieces.Length > 0 && pieces[0] is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
+                live = true;
+            foreach (var p in pieces)
+            {
+                if ((p.EndsWith("tok/s", StringComparison.Ordinal) || p.EndsWith("t/s", StringComparison.Ordinal))
+                    && TryParseSpeed(p, out var parsed))
+                {
+                    nextTps = parsed;
+                    break;
+                }
+            }
+        }
+        _stripActivityLive = live;
+        _targetStripTps = nextTps;
+        if (nextTps is null) _displayStripTps = null;
+        else if (_displayStripTps is null) _displayStripTps = nextTps;
+        SyncSpeedAnimationTimer();
+    }
+
+    private void SyncSpeedAnimationTimer()
+    {
+        var needsRolling = _targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05;
+        var shouldRun = Visible && IsHandleCreated && !IsDisposed && (_stripActivityLive || needsRolling);
+        if (shouldRun && !_speedAnimTimer.Enabled) _speedAnimTimer.Start();
+        else if (!shouldRun && _speedAnimTimer.Enabled) _speedAnimTimer.Stop();
+    }
+
+    private void OnSpeedAnimTick()
+    {
+        if (!Visible || IsDisposed) { _speedAnimTimer.Stop(); return; }
+        if (_targetStripTps is double t && _displayStripTps is double d)
+        {
+            var diff = t - d;
+            _displayStripTps = Math.Abs(diff) < 0.08 ? t : d + diff * 0.24;
+        }
+        if (!_stripActivityLive && (_targetStripTps is null || _displayStripTps is null || Math.Abs(_targetStripTps.Value - _displayStripTps.Value) < 0.05))
+        {
+            _displayStripTps = _targetStripTps;
+            _speedAnimTimer.Stop();
+        }
         InvalidateSurface();
     }
 
@@ -532,13 +608,59 @@ internal sealed class TokenStripForm : Form
     public void ApplyLayout(OverlayLayoutResult layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
-        if (layout.State == OverlayVisualState.Expanded && CurrentLayout?.State != OverlayVisualState.Expanded && ClickToExpand && IsHandleCreated && Visible)
+        var wasExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
+        var isExpanded = layout.State == OverlayVisualState.Expanded;
+
+        // Interruptible iOS-style spring close: when collapsing from an active expanded panel,
+        // keep the expanded surface alive while the spring smoothly retracts to 0, and if the user
+        // taps again mid-close, reverse cleanly from the current position and velocity.
+        if (wasExpanded && !isExpanded && ClickToExpand && IsHandleCreated && Visible && _panelSpringPos > 0.02)
+        {
+            _pendingCollapsedLayout = layout;
+            _panelSpringTarget = 0d;
+            _panelSpringLastTickMs = Environment.TickCount64;
+            if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
+            return;
+        }
+
+        if (isExpanded)
+        {
+            _pendingCollapsedLayout = null;
+            if (ClickToExpand && IsHandleCreated && Visible)
+            {
+                if (!wasExpanded)
+                {
+                    _panelSpringPos = 0d;
+                    _panelSpringVel = 0d;
+                }
+                _panelSpringTarget = 1d;
+                _panelSpringLastTickMs = Environment.TickCount64;
+                if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
+            }
+            else
+            {
+                _panelSpringPos = 1d;
+                _panelSpringVel = 0d;
+                _panelSpringTarget = 1d;
+                _panelSpringTimer.Stop();
+            }
+        }
+        else
+        {
+            _pendingCollapsedLayout = null;
+            _panelSpringPos = 0d;
+            _panelSpringVel = 0d;
+            _panelSpringTarget = 0d;
+            _panelSpringTimer.Stop();
+        }
+
+        if (isExpanded && !wasExpanded && ClickToExpand && IsHandleCreated && Visible)
         {
             _liquid.Capture(layout.WindowBounds.ToRectangle(), layout.PanelBounds.ToRectangle(), layout.Dpi);
             if (_liquid.Ready) _liquid.SetButtonBounds(GetSettingsButtonBounds(layout),layout.WindowBounds.ToRectangle().Size);
             if (_liquid.Ready) _liquidTimer.Start();
         }
-        else if (layout.State != OverlayVisualState.Expanded)
+        else if (!isExpanded)
         {
             _liquidTimer.Stop(); _liquid.Clear(); _glassPressed = false;
             _settingsPressed=false;_settingsHovered=false;
@@ -552,6 +674,43 @@ internal sealed class TokenStripForm : Form
             BoundsSpecified.All);
         ApplyInputRegion(layout);
         UpdateBackdrop();
+        InvalidateSurface();
+    }
+
+    private void OnPanelSpringTick()
+    {
+        if (!Visible || IsDisposed || CurrentLayout is null)
+        {
+            _panelSpringTimer.Stop();
+            return;
+        }
+        var now = Environment.TickCount64;
+        var dt = Math.Clamp((now - _panelSpringLastTickMs) / 1000d, 0.004d, 0.05d);
+        _panelSpringLastTickMs = now;
+
+        // Critically-damped / slight-overshoot iOS 18 spring (stiffness=340, damping=31 -> zeta~0.84).
+        var force = (_panelSpringTarget - _panelSpringPos) * 340d;
+        var damping = -_panelSpringVel * 31d;
+        _panelSpringVel += (force + damping) * dt;
+        _panelSpringPos += _panelSpringVel * dt;
+
+        var settled = Math.Abs(_panelSpringTarget - _panelSpringPos) < 0.004 && Math.Abs(_panelSpringVel) < 0.02;
+        if (settled)
+        {
+            _panelSpringPos = _panelSpringTarget;
+            _panelSpringVel = 0d;
+            _panelSpringTimer.Stop();
+            if (_panelSpringTarget <= 0d && _pendingCollapsedLayout is { } collapsed)
+            {
+                _pendingCollapsedLayout = null;
+                _liquidTimer.Stop(); _liquid.Clear(); _glassPressed = false;
+                _settingsPressed = false; _settingsHovered = false;
+                CurrentLayout = collapsed;
+                SetBounds(collapsed.WindowBounds.X, collapsed.WindowBounds.Y, collapsed.WindowBounds.Width, collapsed.WindowBounds.Height, BoundsSpecified.All);
+                ApplyInputRegion(collapsed);
+                UpdateBackdrop();
+            }
+        }
         InvalidateSurface();
     }
 
@@ -1232,18 +1391,65 @@ internal sealed class TokenStripForm : Form
             decorations);
         if (!CurrentLayout.PanelBounds.IsEmpty)
         {
-            DrawPanel(
-                graphics,
-                labelFont,
-                compactValueFont,
-                panelHeaderFont,
-                highlightedValueFont,
-                backgroundBrush,
-                borderPen,
-                dividerPen,
-                progressTrackBrush,
-                metrics,
-                decorations);
+            var animating = _panelSpringTimer.Enabled || _pendingCollapsedLayout is not null || _panelSpringPos < 0.996;
+            if (!animating || !IsHandleCreated)
+            {
+                DrawPanel(
+                    graphics,
+                    labelFont,
+                    compactValueFont,
+                    panelHeaderFont,
+                    highlightedValueFont,
+                    backgroundBrush,
+                    borderPen,
+                    dividerPen,
+                    progressTrackBrush,
+                    metrics,
+                    decorations);
+            }
+            else
+            {
+                var p = Math.Clamp(_panelSpringPos, 0d, 1.06d);
+                if (p > 0.01d)
+                {
+                    if (_panelAnimCache is null || _panelAnimCacheSize != size || _panelAnimCacheVersion != _presentationVersion)
+                    {
+                        _panelAnimCache?.Dispose();
+                        _panelAnimCache = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), PixelFormat.Format32bppPArgb);
+                        using var cg = Graphics.FromImage(_panelAnimCache);
+                        cg.SmoothingMode = SmoothingMode.AntiAlias;
+                        cg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        cg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        cg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        cg.Clear(Color.Transparent);
+                        DrawPanel(cg, labelFont, compactValueFont, panelHeaderFont, highlightedValueFont,
+                            backgroundBrush, borderPen, dividerPen, progressTrackBrush, metrics, decorations);
+                        _panelAnimCacheSize = size;
+                        _panelAnimCacheVersion = _presentationVersion;
+                    }
+                    var panelRect = CurrentLayout.PanelBounds.ToRectangle();
+                    var scale = (float)(0.88d + 0.12d * p);
+                    var unit = CurrentLayout.Dpi / 96d * CurrentLayout.ScalePercent / 100d;
+                    var slideSign = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? 1f : -1f;
+                    var slideY = (float)((1d - p) * 26d * unit) * slideSign;
+                    var alpha = (float)Math.Clamp(p * 1.15d, 0d, 1d);
+                    var pivotX = panelRect.Left + panelRect.Width * 0.5f;
+                    var pivotY = CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? panelRect.Bottom : panelRect.Top;
+                    var destW = panelRect.Width * scale;
+                    var destH = panelRect.Height * scale;
+                    var destX = pivotX - destW * 0.5f;
+                    var destY = (CurrentLayout.ExpansionDirection == ExpansionDirection.Up ? pivotY - destH : pivotY) + slideY;
+                    using var attrs = new ImageAttributes();
+                    var matrix = new ColorMatrix { Matrix33 = alpha };
+                    attrs.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                    graphics.DrawImage(
+                        _panelAnimCache,
+                        new[] { new PointF(destX, destY), new PointF(destX + destW, destY), new PointF(destX, destY + destH) },
+                        panelRect,
+                        GraphicsUnit.Pixel,
+                        attrs);
+                }
+            }
         }
 
         _ = size;
@@ -1815,19 +2021,32 @@ internal sealed class TokenStripForm : Form
                 var inset = hasIcon ? 20f * scale : 0;
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
                 var partColor = _palette.Label;
-                if (isSpeedPart && TryParseSpeed(part, out var stripTps))
+                var drawText = part;
+                var useShimmer = false;
+                if (isSpeedPart && TryParseSpeed(part, out var rawTps))
                 {
-                    partColor = SpeedTierColor(stripTps, isDark);
+                    var shownTps = _displayStripTps ?? rawTps;
+                    var suffix = part.EndsWith("tok/s", StringComparison.Ordinal) ? " tok/s" : " t/s";
+                    drawText = shownTps.ToString("0.0", CultureInfo.InvariantCulture) + suffix;
+                    partColor = SpeedTierColor(shownTps, isDark);
+                    useShimmer = _stripActivityLive;
                 }
                 else if (i == 0 && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
                 {
                     partColor = Ios18Palette.FromOverlay(_palette).Accent;
+                    useShimmer = true;
                 }
-                if (hasIcon) DrawMetricIcon(graphics, isTokenPart,
-                    x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, partColor);
-                DrawAlignedText(graphics, part, textFont,
-                    new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height),
-                    partColor, TextAlignment.Near, shadow, metrics);
+                if (hasIcon)
+                {
+                    var iconColor = useShimmer ? PulseColor(partColor, isDark) : partColor;
+                    DrawMetricIcon(graphics, isTokenPart,
+                        x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, iconColor);
+                }
+                var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
+                if (useShimmer)
+                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, shadow, metrics);
+                else
+                    DrawAlignedText(graphics, drawText, textFont, textRect, partColor, TextAlignment.Near, shadow, metrics);
                 x += (float)widths[i] + gap;
             }
             return;
@@ -1882,15 +2101,81 @@ internal sealed class TokenStripForm : Form
             && double.IsFinite(tps) && tps >= 0;
     }
 
-    /// <summary>iOS 18 semantic speed tiers: green (fast >=120), blue (smooth 60-119),
-    /// amber (moderate 25-59), red (slow &lt;25), tuned for crisp contrast in both themes.</summary>
-    private static Color SpeedTierColor(double tps, bool dark) => tps switch
+    /// <summary>Continuous iOS 18 semantic speed spectrum: smoothly interpolates across
+    /// coral red (0) -> amber orange (25) -> iOS blue (65) -> emerald green (130) -> mint (220+).</summary>
+    private static Color SpeedTierColor(double tps, bool dark)
     {
-        >= 120d => dark ? Color.FromArgb(48, 209, 88)  : Color.FromArgb(20, 138, 59),
-        >= 60d  => dark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255),
-        >= 25d  => dark ? Color.FromArgb(255, 159, 10) : Color.FromArgb(201, 106, 0),
-        _       => dark ? Color.FromArgb(255, 69, 58)  : Color.FromArgb(215, 44, 32)
-    };
+        var red    = dark ? Color.FromArgb(255, 69, 58)   : Color.FromArgb(215, 44, 32);
+        var amber  = dark ? Color.FromArgb(255, 159, 10)  : Color.FromArgb(201, 106, 0);
+        var blue   = dark ? Color.FromArgb(10, 132, 255)  : Color.FromArgb(0, 122, 255);
+        var green  = dark ? Color.FromArgb(48, 209, 88)   : Color.FromArgb(20, 138, 59);
+        var mint   = dark ? Color.FromArgb(102, 232, 185) : Color.FromArgb(0, 168, 120);
+
+        if (tps <= 25d)  return LerpColor(red, amber, Math.Clamp(tps / 25d, 0d, 1d));
+        if (tps <= 65d)  return LerpColor(amber, blue, (tps - 25d) / 40d);
+        if (tps <= 130d) return LerpColor(blue, green, (tps - 65d) / 65d);
+        return LerpColor(green, mint, Math.Clamp((tps - 130d) / 90d, 0d, 1d));
+    }
+
+    private static Color LerpColor(Color a, Color b, double t)
+    {
+        var k = Math.Clamp(t, 0d, 1d);
+        return Color.FromArgb(
+            (int)Math.Round(a.A + (b.A - a.A) * k),
+            (int)Math.Round(a.R + (b.R - a.R) * k),
+            (int)Math.Round(a.G + (b.G - a.G) * k),
+            (int)Math.Round(a.B + (b.B - a.B) * k));
+    }
+
+    private static Color PulseColor(Color baseColor, bool dark)
+    {
+        var phase = (Environment.TickCount64 % 2200L) / 2200d;
+        var wave = 0.5 - 0.5 * Math.Cos(phase * Math.PI * 2d);
+        var highlight = dark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(110, 210, 255);
+        return LerpColor(baseColor, highlight, wave * (dark ? 0.35 : 0.28));
+    }
+
+    /// <summary>Draws a smooth Apple-style luminous shimmer gliding horizontally across active text.</summary>
+    private static void DrawShimmerText(
+        Graphics graphics, string text, Font font, Rectangle bounds, Color baseColor,
+        bool dark, bool shadow, OverlayRenderMetrics metrics)
+    {
+        if (bounds.Width <= 4 || bounds.Height <= 0)
+        {
+            DrawAlignedText(graphics, text, font, bounds, baseColor, TextAlignment.Near, shadow, metrics);
+            return;
+        }
+        using var format = CreateFormat(TextAlignment.Near);
+        using var localizedFont = !IsInterFont(font) && text.Any(c => c is >= '\u2e80' and <= '\u9fff')
+            ? CodexUi.FontForText(text, font.Size, CodexUi.IsEmphasized(font)) : null;
+        font = localizedFont ?? font;
+
+        if (shadow)
+        {
+            var offset = metrics.TextShadowOffset;
+            using var farBrush = new SolidBrush(Color.FromArgb(72, 0, 0, 0));
+            using var nearBrush = new SolidBrush(Color.FromArgb(140, 0, 0, 0));
+            graphics.DrawString(text, font, farBrush, new RectangleF(bounds.X, bounds.Y + offset + 1, bounds.Width, bounds.Height), format);
+            graphics.DrawString(text, font, nearBrush, new RectangleF(bounds.X, bounds.Y + offset, bounds.Width, bounds.Height), format);
+        }
+
+        // Gliding highlight sweeps left-to-right over a 2.2s cycle.
+        var phase = (float)((Environment.TickCount64 % 2200L) / 2200d);
+        var center = -0.35f + phase * 1.70f;
+        var p0 = Math.Clamp(center - 0.28f, 0.01f, 0.97f);
+        var p1 = Math.Clamp(center, p0 + 0.01f, 0.98f);
+        var p2 = Math.Clamp(center + 0.28f, p1 + 0.01f, 0.99f);
+        var glow = dark
+            ? LerpColor(baseColor, Color.White, 0.55)
+            : LerpColor(baseColor, Color.FromArgb(90, 210, 255), 0.45);
+        using var brush = new LinearGradientBrush(bounds, baseColor, baseColor, LinearGradientMode.Horizontal);
+        brush.InterpolationColors = new ColorBlend
+        {
+            Colors = new[] { baseColor, baseColor, glow, baseColor, baseColor },
+            Positions = new[] { 0f, p0, p1, p2, 1f }
+        };
+        graphics.DrawString(text, font, brush, bounds, format);
+    }
 
     /// <summary>The strip's leading glyph, split from the numbers so it can be drawn at its own size.</summary>
     internal static (string Icon, string Body) SplitLeadingIcon(string text)
@@ -2045,6 +2330,9 @@ internal sealed class TokenStripForm : Form
         if (disposing)
         {
             _liquidTimer.Stop(); _liquidTimer.Dispose(); _liquid.Dispose();
+            _speedAnimTimer.Stop(); _speedAnimTimer.Dispose();
+            _panelSpringTimer.Stop(); _panelSpringTimer.Dispose();
+            _panelAnimCache?.Dispose(); _panelAnimCache = null;
             _settingsIcon?.Dispose();
             CancelEditGesture();
             Region?.Dispose();
