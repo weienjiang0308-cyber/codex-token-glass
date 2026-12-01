@@ -2186,9 +2186,9 @@ internal sealed class TokenStripForm : Form
                 }
                 if (hasIcon)
                 {
-                    var iconColor = useShimmer ? PulseColor(partColor, isDark, phaseOffset) : partColor;
+                    // Keep metric icons quiet neutral gray in both idle and active modes; only numbers animate.
                     DrawMetricIcon(graphics, isTokenPart,
-                        x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, iconColor);
+                        x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, _palette.Label);
                 }
                 var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
                 if (useShimmer)
