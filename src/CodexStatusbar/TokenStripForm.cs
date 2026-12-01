@@ -1892,13 +1892,20 @@ internal sealed class TokenStripForm : Form
             At(tiles[index].Item1,captionFont,left,width,tile.Top+P(22),ios.TextSecondary);
             var value=tiles[index].Item2;
             var isDarkPanel = _palette.Background.GetBrightness() < 0.5f;
-            if (_stripActivityLive && tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps))
+            if (tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps))
             {
                 var baseCol = SpeedTierColor(tileTps, isDarkPanel);
-                var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, valueFont);
-                var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
-                DrawRainbowShimmerText(g, value, valueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
-                    OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+                if (_stripActivityLive)
+                {
+                    var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, valueFont);
+                    var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
+                    DrawRainbowShimmerText(g, value, valueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
+                        OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+                }
+                else
+                {
+                    At(value, valueFont, left, width, tile.Top + P(50), baseCol);
+                }
             }
             else
             {
@@ -2153,33 +2160,24 @@ internal sealed class TokenStripForm : Form
                     var shownTps = _displayStripTps ?? rawTps;
                     var suffix = part.EndsWith("tok/s", StringComparison.Ordinal) ? " tok/s" : " t/s";
                     drawText = shownTps.ToString("0.0", CultureInfo.InvariantCulture) + suffix;
-                    if (_stripActivityLive)
-                    {
-                        partColor = SpeedTierColor(shownTps, isDark);
-                        useShimmer = true;
-                    }
+                    partColor = SpeedTierColor(shownTps, isDark);
+                    useShimmer = _stripActivityLive;
                 }
                 else if (TryParseCompactTokens(part, out var rawTokens))
                 {
                     var shownTokens = _displayStripTokens ?? rawTokens;
                     var prefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
                     drawText = prefix + MetricFormat.CompactTokens((long)Math.Round(shownTokens));
-                    if (_stripActivityLive)
-                    {
-                        partColor = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
-                        useShimmer = true;
-                    }
+                    partColor = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
+                    useShimmer = _stripActivityLive;
                 }
                 else if (TryParseCachePercent(part, out var rawPct))
                 {
                     var shownPct = _displayStripCachePct ?? rawPct;
                     var prefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
                     drawText = $"{prefix}{shownPct.ToString("0.0", CultureInfo.InvariantCulture)}%";
-                    if (_stripActivityLive)
-                    {
-                        partColor = CacheHitColor(shownPct, isDark);
-                        useShimmer = true;
-                    }
+                    partColor = CacheHitColor(shownPct, isDark);
+                    useShimmer = _stripActivityLive;
                 }
                 else if (i == 0 && _stripActivityLive && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
                 {
