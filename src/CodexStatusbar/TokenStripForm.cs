@@ -662,7 +662,8 @@ internal sealed class TokenStripForm : Form
             _displayStripCachePct = _targetStripCachePct;
             _speedAnimTimer.Stop();
         }
-        InvalidateSurface();
+        // Directly blit the tiny layered strip so 60 FPS shimmer never stalls waiting for WM_PAINT.
+        UpdateLayeredSurface();
     }
 
     public void ApplyTheme(OverlayThemePalette palette)
@@ -682,6 +683,13 @@ internal sealed class TokenStripForm : Form
     public void ApplyLayout(OverlayLayoutResult layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        // Ignore identical 350ms heartbeat layouts so SetBounds / SetWindowRgn / UpdateBackdrop
+        // never fire repeatedly while the expanded panel is open (the #1 cause of panel flicker).
+        if (CurrentLayout == layout && _pendingCollapsedLayout is null)
+        {
+            SyncSpeedAnimationTimer();
+            return;
+        }
         var wasExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
         var isExpanded = layout.State == OverlayVisualState.Expanded;
 
@@ -715,9 +723,12 @@ internal sealed class TokenStripForm : Form
                 _panelSpringTarget = 1d;
                 _speedAnimTimer.Stop();
                 _liquidTimer.Stop();
-                _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
-                _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
-                if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
+                if (!wasExpanded || _panelSpringPos < 0.99d)
+                {
+                    _panelSpringTimer.SetTargetRefreshHz(DisplayRefreshRate.ForControl(this));
+                    _panelSpringLastTimestamp = Stopwatch.GetTimestamp();
+                    if (!_panelSpringTimer.Enabled) _panelSpringTimer.Start();
+                }
             }
             else
             {
@@ -743,14 +754,21 @@ internal sealed class TokenStripForm : Form
             _settingsPressed=false;_settingsHovered=false;
         }
         CurrentLayout = layout;
-        SetBounds(
+        var nextBounds = new Rectangle(
             layout.WindowBounds.X,
             layout.WindowBounds.Y,
             layout.WindowBounds.Width,
-            layout.WindowBounds.Height,
-            BoundsSpecified.All);
+            layout.WindowBounds.Height);
+        if (Bounds != nextBounds)
+        {
+            SetBounds(nextBounds.X, nextBounds.Y, nextBounds.Width, nextBounds.Height, BoundsSpecified.All);
+        }
         ApplyInputRegion(layout);
-        UpdateBackdrop();
+        if (isExpanded != wasExpanded)
+        {
+            UpdateBackdrop();
+        }
+        SyncSpeedAnimationTimer();
         InvalidateSurface();
     }
 
@@ -800,7 +818,8 @@ internal sealed class TokenStripForm : Form
             }
             SyncSpeedAnimationTimer();
         }
-        InvalidateSurface();
+        // Directly blit every spring frame so 120 Hz motion never drops frames waiting for WM_PAINT.
+        UpdateLayeredSurface();
     }
 
     private void UpdateBackdrop()
@@ -2120,7 +2139,7 @@ internal sealed class TokenStripForm : Form
                 var partColor = _palette.Label;
                 var drawText = part;
                 var useShimmer = false;
-                var rainbowShimmer = false;
+                var phaseOffset = i * 0.14f;
                 if (isSpeedPart && TryParseSpeed(part, out var rawTps))
                 {
                     var shownTps = _displayStripTps ?? rawTps;
@@ -2134,33 +2153,34 @@ internal sealed class TokenStripForm : Form
                     var shownTokens = _displayStripTokens ?? rawTokens;
                     var prefix = part.StartsWith("Tokens ", StringComparison.Ordinal) ? "Tokens " : "";
                     drawText = prefix + MetricFormat.CompactTokens((long)Math.Round(shownTokens));
-                    var baseIndigo = isDark ? Color.FromArgb(130, 128, 255) : Color.FromArgb(88, 86, 214);
-                    var glowViolet = isDark ? Color.FromArgb(215, 130, 255) : Color.FromArgb(175, 82, 222);
+                    var baseViolet = isDark ? Color.FromArgb(191, 90, 242) : Color.FromArgb(155, 58, 235);
+                    var glowPink   = isDark ? Color.FromArgb(255, 55, 130) : Color.FromArgb(255, 45, 120);
                     var pulseLeft = (_tokensPulseUntilTick - Stopwatch.GetTimestamp()) / (double)(Stopwatch.Frequency * 0.65);
-                    partColor = pulseLeft > 0 ? LerpColor(baseIndigo, glowViolet, Math.Clamp(pulseLeft, 0d, 1d)) : baseIndigo;
+                    partColor = pulseLeft > 0 ? LerpColor(baseViolet, glowPink, Math.Clamp(pulseLeft, 0d, 1d)) : baseViolet;
+                    useShimmer = (_stripActivityLive || pulseLeft > 0) && !isExpanded;
                 }
                 else if (TryParseCachePercent(part, out var rawPct))
                 {
                     var shownPct = _displayStripCachePct ?? rawPct;
                     var prefix = part.StartsWith("Cache hit ", StringComparison.Ordinal) ? "Cache hit " : "Hit ";
-                    drawText = $"{prefix}{Math.Round(shownPct):0}%";
+                    drawText = $"{prefix}{shownPct.ToString("0.0", CultureInfo.InvariantCulture)}%";
                     partColor = CacheHitColor(shownPct, isDark);
+                    useShimmer = _stripActivityLive && !isExpanded;
                 }
                 else if (i == 0 && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
                 {
-                    partColor = Ios18Palette.FromOverlay(_palette).Accent;
+                    partColor = isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255);
                     useShimmer = !isExpanded;
-                    rainbowShimmer = true;
                 }
                 if (hasIcon)
                 {
-                    var iconColor = useShimmer ? PulseColor(partColor, isDark) : partColor;
+                    var iconColor = useShimmer ? PulseColor(partColor, isDark, phaseOffset) : partColor;
                     DrawMetricIcon(graphics, isTokenPart,
                         x, bounds.Top + (bounds.Height - 14f * scale) / 2, scale, iconColor);
                 }
                 var textRect = new Rectangle((int)Math.Round(x + inset), bounds.Top, (int)Math.Ceiling(widths[i] - inset), bounds.Height);
                 if (useShimmer)
-                    DrawShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, rainbowShimmer, shadow, metrics);
+                    DrawRainbowShimmerText(graphics, drawText, textFont, textRect, partColor, isDark, phaseOffset, shadow, metrics);
                 else
                     DrawAlignedText(graphics, drawText, textFont, textRect, partColor, TextAlignment.Near, shadow, metrics);
                 x += (float)widths[i] + gap;
@@ -2288,19 +2308,20 @@ internal sealed class TokenStripForm : Form
             (int)Math.Round(a.B + (b.B - a.B) * k));
     }
 
-    private static Color PulseColor(Color baseColor, bool dark)
+    private static Color PulseColor(Color baseColor, bool dark, float phaseOffset = 0f)
     {
-        var phase = (Stopwatch.GetTimestamp() % (Stopwatch.Frequency * 2)) / (double)(Stopwatch.Frequency * 2);
+        var period = Stopwatch.Frequency * 2.4;
+        var phase = ((Stopwatch.GetTimestamp() / period) + phaseOffset) % 1.0;
         var wave = 0.5 - 0.5 * Math.Cos(phase * Math.PI * 2d);
-        var highlight = dark ? Color.FromArgb(120, 245, 255) : Color.FromArgb(0, 199, 255);
-        return LerpColor(baseColor, highlight, wave * 0.42);
+        var highlight = dark ? Color.FromArgb(255, 95, 215) : Color.FromArgb(255, 45, 135);
+        return LerpColor(baseColor, highlight, wave * 0.45);
     }
 
-    /// <summary>Draws a vibrant Apple Intelligence-inspired high-saturation shimmer gliding horizontally
-    /// across active status and speed readouts.</summary>
-    private static void DrawShimmerText(
+    /// <summary>Draws a unified, high-saturation Apple Intelligence rainbow shimmer wave gliding
+    /// left-to-right across every active strip metric.</summary>
+    private static void DrawRainbowShimmerText(
         Graphics graphics, string text, Font font, Rectangle bounds, Color baseColor,
-        bool dark, bool rainbowAccent, bool shadow, OverlayRenderMetrics metrics)
+        bool dark, float phaseOffset, bool shadow, OverlayRenderMetrics metrics)
     {
         if (bounds.Width <= 4 || bounds.Height <= 0)
         {
@@ -2321,37 +2342,27 @@ internal sealed class TokenStripForm : Form
             graphics.DrawString(text, font, nearBrush, new RectangleF(bounds.X, bounds.Y + offset, bounds.Width, bounds.Height), format);
         }
 
-        // Smooth 2.0s luminous glide driven by high-precision Stopwatch.
-        var periodTicks = Stopwatch.Frequency * 2L;
-        var phase = (float)((Stopwatch.GetTimestamp() % periodTicks) / (double)periodTicks);
-        var center = -0.30f + phase * 1.60f;
-        var p0 = Math.Clamp(center - 0.30f, 0.01f, 0.96f);
-        var p1 = Math.Clamp(center, p0 + 0.01f, 0.97f);
-        var p2 = Math.Clamp(center + 0.30f, p1 + 0.01f, 0.99f);
+        // Synchronized 2.4s Apple Intelligence rainbow wave sweeping left-to-right across the strip.
+        var periodTicks = Stopwatch.Frequency * 2.4;
+        var phase = (float)(((Stopwatch.GetTimestamp() / periodTicks) - phaseOffset) % 1.0);
+        if (phase < 0f) phase += 1f;
+        var center = -0.35f + phase * 1.70f;
+        var p0 = Math.Clamp(center - 0.36f, 0.01f, 0.94f);
+        var p1 = Math.Clamp(center - 0.12f, p0 + 0.01f, 0.96f);
+        var p2 = Math.Clamp(center + 0.12f, p1 + 0.01f, 0.98f);
+        var p3 = Math.Clamp(center + 0.36f, p2 + 0.01f, 0.99f);
 
-        Color edge, mid, peak;
-        if (rainbowAccent)
-        {
-            // Apple Intelligence palette: vivid violet -> electric blue -> neon pink/cyan sweep.
-            edge = dark ? Color.FromArgb(10, 132, 255)  : Color.FromArgb(0, 122, 255);
-            mid  = dark ? Color.FromArgb(191, 90, 242)  : Color.FromArgb(175, 82, 222);
-            peak = dark ? Color.FromArgb(255, 55, 95)   : Color.FromArgb(255, 45, 85);
-        }
-        else
-        {
-            // Vibrant speed shimmer: rich saturated base with luminous cyan/pink-gold highlight wave.
-            edge = baseColor;
-            mid  = dark ? LerpColor(baseColor, Color.FromArgb(0, 225, 255), 0.55)
-                        : LerpColor(baseColor, Color.FromArgb(0, 180, 255), 0.50);
-            peak = dark ? Color.FromArgb(255, 255, 255)
-                        : LerpColor(baseColor, Color.FromArgb(255, 45, 140), 0.45);
-        }
+        // Cohesive high-saturation Apple rainbow accents: electric blue -> vivid violet -> neon pink -> vibrant cyan.
+        var cBlue   = dark ? Color.FromArgb(10, 148, 255)  : Color.FromArgb(0, 122, 255);
+        var cViolet = dark ? Color.FromArgb(198, 96, 255)  : Color.FromArgb(165, 65, 245);
+        var cPink   = dark ? Color.FromArgb(255, 64, 130)  : Color.FromArgb(255, 45, 110);
+        var cCyan   = dark ? Color.FromArgb(40, 235, 225)  : Color.FromArgb(0, 190, 215);
 
-        using var brush = new LinearGradientBrush(bounds, edge, edge, LinearGradientMode.Horizontal);
+        using var brush = new LinearGradientBrush(bounds, baseColor, baseColor, LinearGradientMode.Horizontal);
         brush.InterpolationColors = new ColorBlend
         {
-            Colors = new[] { edge, mid, peak, mid, edge },
-            Positions = new[] { 0f, p0, p1, p2, 1f }
+            Colors = new[] { baseColor, cBlue, cViolet, cPink, cCyan, baseColor },
+            Positions = new[] { 0f, p0, p1, p2, p3, 1f }
         };
         graphics.DrawString(text, font, brush, bounds, format);
     }

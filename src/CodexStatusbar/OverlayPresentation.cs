@@ -236,7 +236,11 @@ internal static class OverlayPresentationBuilder
             parts.Add($"{rate.ToString("0.0", CultureInfo.InvariantCulture)} tok/s");
         if (snapshot.HasUsage) parts.Add("Tokens " + MetricFormat.CompactTokens(
             snapshot.InputTokens + snapshot.OutputTokens > 0 ? snapshot.InputTokens + snapshot.OutputTokens : snapshot.TotalTokens));
-        if (snapshot.EffectiveCacheInputDenominator > 0) parts.Add("Cache hit " + MetricFormat.FormatCachePercentCompact(snapshot.EffectiveCacheInputDenominator, snapshot.CachedInputTokens));
+        if (snapshot.EffectiveCacheInputDenominator > 0)
+        {
+            var pct = Math.Clamp(100d * snapshot.CachedInputTokens / snapshot.EffectiveCacheInputDenominator, 0d, 100d);
+            parts.Add($"Cache hit {pct.ToString("0.0", CultureInfo.InvariantCulture)}%");
+        }
         var status = snapshot.Activity switch
         {
             "command" => "Command", "searching" => "Searching", "tool" => "Using tools",

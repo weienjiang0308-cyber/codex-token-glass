@@ -1697,7 +1697,11 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             target = freshTarget;
             _currentTarget = freshTarget;
         }
-        _form.RestorePopupLayer();
+        // Never touch popup layer z-order/styles repeatedly while the expanded panel is already open (causes flicker).
+        if (!_form.Visible || _form.CurrentLayout?.State != OverlayVisualState.Expanded)
+        {
+            _form.RestorePopupLayer();
+        }
         // Docked mode replaces the manual position model entirely: the placement comes from the live
         // UI Automation rectangle, never from a saved coordinate.
         var dock = ResolveDock(target);
