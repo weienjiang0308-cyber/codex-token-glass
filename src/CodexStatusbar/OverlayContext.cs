@@ -1500,6 +1500,11 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             return;
         }
 
+        if (IsModalSheetOpen)
+        {
+            return;
+        }
+
         if (_manuallyHidden || !CodexWindowLocator.TryGetForegroundCodexTarget(out var target))
         {
             CollapseAndHide();
@@ -1684,6 +1689,10 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
     /// </summary>
     private void PlaceStrip(CodexWindowTarget target, bool fastPath)
     {
+        if (IsModalSheetOpen)
+        {
+            return;
+        }
         if (!_manualAttachment.IsEditing
             && (_manuallyHidden || !_lifecycle.SubsystemsRunning || !CodexWindowLocator.TryGetForegroundCodexTarget(out var liveForeground)))
         {
@@ -2782,6 +2791,9 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         UpdateFieldChecks();
         RefreshPresentation();
     }
+
+    private bool IsModalSheetOpen =>
+        (_settingsForm is { IsDisposed: false }) || (_statisticsForm is { IsDisposed: false });
 
     private void ShowSettings() => ShowSettings(pushStatistics: false);
 
