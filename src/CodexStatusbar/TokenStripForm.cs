@@ -1888,32 +1888,55 @@ internal sealed class TokenStripForm : Form
             var tile=Rectangle.Round(new RectangleF(area.Left+(index%2)*(tileWidth+gap),area.Top+(index/2)*(tileHeight+gap),tileWidth,tileHeight));
             Ios18Palette.FillRoundedCard(g,tile,radius,ios.CardSurface,Color.Transparent,0f);
             var left=tile.Left+P(16);
-            var width=tile.Width-P(24);
+            var width=tile.Width-P(32);
             At(tiles[index].Item1,captionFont,left,width,tile.Top+P(22),ios.TextSecondary);
             var value=tiles[index].Item2;
-            var isDarkPanel = _palette.Background.GetBrightness() < 0.5f;
-            if (tiles[index].Item3 == "tok/s" && TryParseSpeed(value, out var tileTps))
+            var unitText=tiles[index].Item3;
+            var hasUnit=unitText.Length>0&&value!="—";
+            var unitGap=hasUnit?P(6):0f;
+            var unitWidth=hasUnit?MeasureWidth(g,unitText,unitFont):0f;
+            var baseFontSize=18.5f*scale/100f;
+            Font? fittedFont=null;
+            var activeValueFont=valueFont;
+            try
             {
-                var baseCol = SpeedTierColor(tileTps, isDarkPanel);
-                if (_stripActivityLive)
+                var rawValW=MeasureWidth(g,value,valueFont);
+                var needed=rawValW+unitGap+unitWidth;
+                if(needed>width&&rawValW>1f)
                 {
-                    var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, valueFont);
-                    var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
-                    DrawRainbowShimmerText(g, value, valueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
-                        OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+                    var targetValW=Math.Max(P(24),width-unitGap-unitWidth);
+                    var shrunkSize=Math.Max(11f*scale/100f,baseFontSize*(targetValW/rawValW)*0.96f);
+                    fittedFont=CodexUi.UiFont(shrunkSize,semibold:true);
+                    activeValueFont=fittedFont;
+                }
+                var isDarkPanel = _palette.Background.GetBrightness() < 0.5f;
+                if (unitText == "tok/s" && TryParseSpeed(value, out var tileTps))
+                {
+                    var baseCol = SpeedTierColor(tileTps, isDarkPanel);
+                    if (_stripActivityLive)
+                    {
+                        var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, activeValueFont);
+                        var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
+                        DrawRainbowShimmerText(g, value, activeValueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
+                            OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+                    }
+                    else
+                    {
+                        At(value, activeValueFont, left, width, tile.Top + P(50), baseCol);
+                    }
                 }
                 else
                 {
-                    At(value, valueFont, left, width, tile.Top + P(50), baseCol);
+                    At(value,activeValueFont,left,width,tile.Top+P(50),ios.TextPrimary);
                 }
+                if(!hasUnit)continue;
+                var valueWidth=MeasureWidth(g,value,activeValueFont);
+                At(unitText,unitFont,left+valueWidth+unitGap,Math.Max(0,width-valueWidth-unitGap),tile.Top+P(50),ios.TextSecondary);
             }
-            else
+            finally
             {
-                At(value,valueFont,left,width,tile.Top+P(50),ios.TextPrimary);
+                fittedFont?.Dispose();
             }
-            if(tiles[index].Item3.Length==0||value=="—")continue;
-            var valueWidth=MeasureWidth(g,value,valueFont);
-            At(tiles[index].Item3,unitFont,left+valueWidth+P(4),Math.Max(0,width-valueWidth-P(4)),tile.Top+P(50),ios.TextSecondary);
         }
     }
 

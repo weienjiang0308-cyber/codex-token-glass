@@ -12,7 +12,7 @@ public static class ResponseTimingRules
     public const long BufferedBurstMaxDurationMs = 120;
     public const double BufferedBurstMaxTps = 3000d;
     public const long GatewayBurstMinTotalMs = 1500;
-    public const double GatewayBurstMaxDecodeShare = 0.04d;
+    public const double GatewayBurstMaxDecodeShare = 0.10d;
     public const long GatewayBurstHardShortMs = 80;
 
     public static bool IsBufferedBurst(long outputTokens, long elapsedMs) =>
@@ -35,6 +35,7 @@ public static class ResponseTimingRules
         if (flowMs is long flow && flow > 0 && outputTokens >= BufferedBurstMinTokens)
         {
             if (flow < GatewayBurstHardShortMs) return true;
+            if (totalMs >= GatewayBurstMinTotalMs && flow < totalMs * GatewayBurstMaxDecodeShare) return true;
             if (1000d * outputTokens / flow > BufferedBurstMaxTps) return true;
         }
         return false;

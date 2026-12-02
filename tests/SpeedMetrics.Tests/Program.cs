@@ -669,6 +669,8 @@ finally{if(File.Exists(monthPath))File.Delete(monthPath);}
     {
         Check(ResponseTimingRules.IsGatewayBufferedBurst(outputTokens: 252, decodeMs: 618, totalMs: 5286, flowMs: 1),
             "gateway flow_ms=1ms for 252 output tokens is classified as buffered burst despite 618ms decode window");
+        Check(ResponseTimingRules.IsGatewayBufferedBurst(outputTokens: 372, decodeMs: 204, totalMs: 2822, flowMs: 140),
+            "gateway 204ms decode / 140ms flow after 2.6s TTFT wait is classified as buffered burst, not 1823 tok/s");
         Check(!ResponseTimingRules.IsGatewayBufferedBurst(outputTokens: 710, decodeMs: 5131, totalMs: 10451, flowMs: 5982),
             "normal streaming response with 5982ms flow_ms is kept for throughput");
     }
