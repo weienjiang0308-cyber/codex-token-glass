@@ -1633,9 +1633,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         _displayedStatistics = _statistics.Current;
         _presentation = _waitingForConversation || _lastSnapshot is null
             ? OverlayPresentationBuilder.CreateWaiting(
-                _waitingForConversation
-                    ? CodexUi.T("新对话，等待 token 数据…", "New chat, waiting for token data…")
-                    : CodexUi.T("正在寻找当前 Codex 会话…", "Looking for the current Codex chat…"),
+                _waitingForConversation ? "Waiting" : "Connecting",
                 _settings.CollapsedPrimaryField,
                 _settings.CollapsedSecondaryField,
                 _settings.VisibleFields)

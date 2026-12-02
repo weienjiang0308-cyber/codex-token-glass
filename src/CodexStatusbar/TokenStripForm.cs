@@ -2171,14 +2171,31 @@ internal sealed class TokenStripForm : Form
                 var part = pieces[i];
                 var isSpeedPart = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal);
                 var isTokenPart = part.StartsWith("Tokens ", StringComparison.Ordinal);
+                var isStatusPart = i == 0 && IsStripStatusPart(part);
                 var hasIcon = isSpeedPart || isTokenPart;
-                var inset = hasIcon ? 20f * scale : 0;
+                var inset = hasIcon ? 20f * scale : (isStatusPart ? 12f * scale : 0);
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
                 var partColor = _palette.Label;
                 var labelPrefix = "";
                 var drawText = part;
                 var useShimmer = false;
                 var phaseOffset = i * 0.14f;
+                if (isStatusPart)
+                {
+                    var isLiveStatus = part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools";
+                    var dotColor = isLiveStatus
+                        ? (isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255))
+                        : part == "Ready"
+                            ? (isDark ? Color.FromArgb(48, 209, 88) : Color.FromArgb(52, 199, 89))
+                            : (isDark ? Color.FromArgb(142, 142, 147) : Color.FromArgb(152, 152, 157));
+                    var dotSize = 6f * scale;
+                    var dotY = bounds.Top + (bounds.Height - dotSize) / 2f;
+                    var prevSmooth = graphics.SmoothingMode;
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var dotBrush = new SolidBrush(dotColor))
+                        graphics.FillEllipse(dotBrush, x, dotY, dotSize, dotSize);
+                    graphics.SmoothingMode = prevSmooth;
+                }
                 if (isSpeedPart && TryParseSpeed(part, out var rawTps))
                 {
                     var shownTps = _displayStripTps ?? rawTps;
@@ -2461,10 +2478,16 @@ internal sealed class TokenStripForm : Form
         double Width(string value) => Math.Ceiling(graphics.MeasureString(value, measured, new SizeF(8192, 512), format).Width) + (localized is null ? 0 : 1);
         var speed = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal);
         var tokens = part.StartsWith("Tokens ", StringComparison.Ordinal);
+        var statusDot = IsStripStatusPart(part);
         // Use actual content widths so each visible group has the same gap.
         // Reserving different hidden padding per field made short states look uneven.
-        return Width(part) + (speed || tokens ? 20d * EmPixels(font, graphics) / 12d : 0);
+        var extra = speed || tokens ? 20d : (statusDot ? 12d : 0d);
+        return Width(part) + extra * EmPixels(font, graphics) / 12d;
     }
+
+    private static bool IsStripStatusPart(string part) =>
+        part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools"
+            or "Ready" or "Waiting" or "Connecting";
 
     private static void DrawMetricIcon(Graphics graphics, bool database, float x, float y, float scale, Color color)
     {
