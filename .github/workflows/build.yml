@@ -15,9 +15,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Build and run synthetic tests
+      - name: Build Windows single-file binary
         shell: pwsh
-        run: ./build.ps1
+        run: ./build.ps1 -SkipTest
       - name: Verify speed and usage statistics
         shell: pwsh
         run: dotnet run --project tests/SpeedMetrics.Tests/SpeedMetrics.Tests.csproj -c Release

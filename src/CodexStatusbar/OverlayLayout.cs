@@ -90,7 +90,7 @@ internal static class OverlayLayoutCalculator
     private const int CapsulePanelGapDip = 6;
     private const int CaptionSafetyGapDip = 8;
     private const int TitleLeftReserveDip = 160;
-    internal const int PanelChromeHeightDip = 468;
+    internal const int PanelChromeHeightDip = 432;
     internal const int NormalRowHeightDip = 50;
     private const int MinimumRowHeightDip = 36;
 

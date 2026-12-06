@@ -7,9 +7,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>CodexStatusbar</AssemblyName>
     <RootNamespace>CodexStatusbar</RootNamespace>
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
     <Product>Codex Token Glass</Product>
     <Copyright>MIT licensed</Copyright>
     <!--
@@ -20,7 +20,7 @@
     -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>soleillevant0125; CodexStatusbar contributors</Authors>
-    <Description>A read-only 3-metric Windows status strip (TPS / total tokens / cache hit) for Codex Desktop.</Description>
+    <Description>Windows companion status strip for Codex Desktop: real-time tok/s throughput, token usage, cache hit rate, and iOS-style interactive panels.</Description>
     <RepositoryUrl>https://github.com/weienjiang0308-cyber/codex-token-glass</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>

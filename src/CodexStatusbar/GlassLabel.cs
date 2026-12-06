@@ -35,7 +35,7 @@ internal sealed class GlassLabel : Label
             using (AppleText.Composite(_glyphs))
                 AppleText.Draw(graphics, Text, Font, new RectangleF(0, 0, Width, Height), ForeColor, horizontal, vertical, true);
         }
-        e.Graphics.DrawImageUnscaled(_glyphs, 0, 0);
+        Ios18Palette.DrawExact(e.Graphics, _glyphs, new Rectangle(0, 0, Width, Height));
     }
 
     protected override void Dispose(bool disposing) { if (disposing) _glyphs?.Dispose(); base.Dispose(disposing); }

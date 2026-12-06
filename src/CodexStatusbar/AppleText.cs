@@ -407,6 +407,67 @@ internal static class AppleText
         return true;
     }
 
+    /// <summary>Draws single-line text with the same face, metrics and placement as <see cref="Draw"/>,
+    /// filled with a horizontal gradient spanning <paramref name="bounds"/>, so animated text keeps the
+    /// static text's width and baseline.</summary>
+    internal static void DrawGradient(Graphics g, string text, Font font, RectangleF bounds, Color[] colors, float[] positions)
+    {
+        if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
+        using var transform = g.Transform;
+        var elements = transform.Elements;
+        var scale = Math.Max(0.1f, Math.Abs(elements[0]));
+        UseDensity(g.DpiY * scale);
+        UseOpticalSize(font);
+        var weight = FontWeight(font);
+        var primary = ResolveTypeface(font.FontFamily.Name, weight);
+        var width = Math.Max(1, (int)Math.Ceiling(bounds.Width * scale));
+        var height = Math.Max(1, (int)Math.Ceiling(bounds.Height * scale));
+        var pixelSize = font.SizeInPoints * g.DpiY / 72f * scale;
+        if (_compositeTarget is { } target && LcdGeometry.Value is { } geometry && Math.Abs(elements[1]) < 1e-4 && Math.Abs(elements[2]) < 1e-4)
+        {
+            var originX = (int)Math.Round(bounds.X * elements[0] + elements[4]);
+            var originY = (int)Math.Round(bounds.Y * elements[3] + elements[5]);
+            DrawLcd(g, target, text, primary, weight, pixelSize, width, height, originX, originY, colors[0],
+                StringAlignment.Near, StringAlignment.Near, false, geometry, GradientColumns(colors, positions, width));
+            return;
+        }
+        using var raster = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        var bits = raster.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            using var surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), bits.Scan0, bits.Stride);
+            using var shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(width, 0),
+                colors.Select(c => new SKColor(c.R, c.G, c.B, c.A)).ToArray(), positions, SKShaderTileMode.Clamp);
+            using var paint = new SKPaint { Shader = shader, IsAntialias = true };
+            surface.Canvas.Clear(SKColors.Transparent);
+            RenderLines(surface.Canvas, paint, text, primary, weight, pixelSize, width, height, StringAlignment.Near, StringAlignment.Near, false, false);
+            surface.Canvas.Flush();
+        }
+        finally
+        {
+            raster.UnlockBits(bits);
+        }
+        Ios18Palette.DrawExact(g, raster, bounds);
+    }
+
+    private static Color[] GradientColumns(Color[] colors, float[] positions, int width)
+    {
+        var columns = new Color[width];
+        for (var x = 0; x < width; x++)
+        {
+            var t = width <= 1 ? 0f : (x + 0.5f) / width;
+            var index = 0;
+            while (index < positions.Length - 2 && t > positions[index + 1]) index++;
+            var span = positions[index + 1] - positions[index];
+            var f = span <= 0f ? 0f : Math.Clamp((t - positions[index]) / span, 0f, 1f);
+            Color a = colors[index], b = colors[index + 1];
+            columns[x] = Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * f), (int)Math.Round(a.R + (b.R - a.R) * f),
+                (int)Math.Round(a.G + (b.G - a.G) * f), (int)Math.Round(a.B + (b.B - a.B) * f));
+        }
+        return columns;
+    }
+
     private static void RenderLines(SKCanvas canvas, SKPaint paint, string text, SKTypeface primary, int weight, float pixelSize,
         int width, int height, StringAlignment horizontal, StringAlignment vertical, bool multiline, bool lcd)
     {
@@ -466,7 +527,7 @@ internal static class AppleText
 
     private static void DrawLcd(Graphics g, Bitmap target, string text, SKTypeface primary, int weight, float pixelSize,
         int width, int height, int originX, int originY, Color color, StringAlignment horizontal, StringAlignment vertical,
-        bool multiline, SKPixelGeometry geometry)
+        bool multiline, SKPixelGeometry geometry, Color[]? columns = null)
     {
         var region = Rectangle.Intersect(new Rectangle(originX, originY, width, height), new Rectangle(Point.Empty, target.Size));
         if (region.Width <= 0 || region.Height <= 0) return;
@@ -487,7 +548,9 @@ internal static class AppleText
         {
             var row = new byte[region.Width * 4];
             int sourceAlpha = color.A, sourceR = color.R, sourceG = color.G, sourceB = color.B;
-            var boost = (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) < 128 ? DarkTextCoverage : null;
+            // Display-size figures are drawn at their true weight whatever their colour, so a black,
+            // blue, green or animated figure of the same size has the same stroke.
+            var boost = !_displaySize && (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) < 128 ? DarkTextCoverage : null;
             for (var y = 0; y < region.Height; y++)
             {
                 var rowPointer = data.Scan0 + y * data.Stride;
@@ -496,6 +559,11 @@ internal static class AppleText
                 for (var x = 0; x < region.Width; x++)
                 {
                     var c = coverageRow + x * 4;
+                    if (columns is not null)
+                    {
+                        var column = columns[region.X - originX + x];
+                        sourceAlpha = column.A; sourceR = column.R; sourceG = column.G; sourceB = column.B;
+                    }
                     int rawB = 255 - coverageBytes[c], rawG = 255 - coverageBytes[c + 1], rawR = 255 - coverageBytes[c + 2];
                     if (boost is not null) { rawB = boost[rawB]; rawG = boost[rawG]; rawR = boost[rawR]; }
                     var coverB = rawB * sourceAlpha / 255;

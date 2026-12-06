@@ -104,6 +104,8 @@ internal static class SelfTest
             Check($"SettingsForm ({themeKind}) uses the same {OverlayLayoutCalculator.ExpandedWidthDip} x {OverlayLayoutCalculator.SheetHeightDip} sheet as the first-level panel",
                 dialog.ClientSize == new Size(sheetWidth, sheetHeight), true);
         }
+        Section("settings control raster at mismatched DPI scales");
+        RunSettingsControlRasterDpi();
         Section("native dialog alpha fringe");
         using(var source=new Bitmap(120,120,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
         {
@@ -140,6 +142,52 @@ internal static class SelfTest
         stdout.WriteLine($"checks: {_checks}   failures: {_failures}");
         stdout.WriteLine($"RESULT: {(_failures == 0 ? "PASS" : "FAIL")}");
         return _failures == 0 ? 0 : 1;
+    }
+
+    private static void RunSettingsControlRasterDpi()
+    {
+        using var parent = new Panel { BackColor = Color.White };
+        using var label = new GlassLabel
+        {
+            Text = "上下文用量",
+            Size = new Size(220, 50),
+            Font = CodexUi.UiFont(12.75f),
+            ForeColor = Color.Black
+        };
+        using var button = new GlassButton
+        {
+            Text = "用量统计",
+            Tag = "list",
+            Size = new Size(220, 50),
+            Font = CodexUi.UiFont(12.75f)
+        };
+        parent.Controls.Add(label);
+        parent.Controls.Add(button);
+        foreach (Control control in new Control[] { label, button })
+        {
+            using var baseline = PaintSettingsControl(control, 96);
+            foreach (var targetDpi in new[] { 120, 144, 168, 192 })
+            {
+                using var scaled = PaintSettingsControl(control, targetDpi);
+                var same = true;
+                for (var y = 0; y < baseline.Height && same; y++)
+                    for (var x = 0; x < baseline.Width; x++)
+                        if (baseline.GetPixel(x, y) != scaled.GetPixel(x, y)) { same = false; break; }
+                Check($"{control.GetType().Name}: 96 DPI buffer preserves device pixels on {targetDpi} DPI target", same, true);
+            }
+        }
+    }
+
+    private static Bitmap PaintSettingsControl(Control control, int targetDpi)
+    {
+        var bitmap = new Bitmap(control.Width, control.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        bitmap.SetResolution(targetDpi, targetDpi);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.Clear(Color.Black);
+        using var arguments = new PaintEventArgs(graphics, new Rectangle(Point.Empty, control.Size));
+        control.GetType().GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(control, new object[] { arguments });
+        return bitmap;
     }
 
     private static void RunCentredPanel()

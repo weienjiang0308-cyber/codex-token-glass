@@ -45,11 +45,16 @@ internal sealed class SettingsForm : Form
     private readonly List<Rectangle> _cards = new();
     private readonly List<Rectangle> _segmentTracks = new();
     private readonly List<(int Y, int Left, int Right)> _separators = new();
+    private readonly List<Control> _scrollControls = new();
     private readonly System.Windows.Forms.Timer _themeTimer = new() { Interval = 1000 };
     private readonly UiFrameClock _motionTimer = new();
     private SoftWindowEdge? _smoothEdge;
     private OverlayThemePalette? _appliedPalette;
     private int? _pendingContextValue;
+    private int _scrollOffset;
+    private int _maxScroll;
+    private int _scrollTop;
+    private int _scrollContentBottom;
     private bool _syncing;
     internal bool MotionProbeActive;
     internal readonly List<double> ProbeRenderMs = new();
@@ -245,7 +250,14 @@ internal sealed class SettingsForm : Form
         y += rowHeight;
         _cards.Add(new Rectangle(cardLeft, cardTop, cardWidth, y - cardTop));
         y += S(20);
-        ClientSize = new Size(width, Math.Max(y, S(OverlayLayoutCalculator.SheetHeightDip)));
+        var contentHeight = Math.Max(y, S(OverlayLayoutCalculator.SheetHeightDip));
+        var area = (anchor is Rectangle anchorBounds ? Screen.FromRectangle(anchorBounds) : Screen.FromPoint(Cursor.Position)).WorkingArea;
+        ClientSize = new Size(width, Math.Min(contentHeight, area.Height));
+        _scrollTop = S(OverlayLayoutCalculator.FirstCardTopDip - 22);
+        _scrollContentBottom = contentHeight;
+        if (contentHeight > ClientSize.Height)
+            _scrollControls.AddRange(Controls.Cast<Control>().Where(control => control.Top >= _scrollTop));
+        UpdateScrollBounds();
         Location = ResolveLocation();
 
         _window.ValueChanged += (_, _) =>
@@ -314,7 +326,7 @@ internal sealed class SettingsForm : Form
         if (_anchor is not Rectangle anchor)
         {
             var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
-            return new Point(screen.Left + (screen.Width - Width) / 2, screen.Top + (screen.Height - Height) / 2);
+            return new Point(screen.Left + Math.Max(0, screen.Width - Width) / 2, screen.Top + Math.Max(0, screen.Height - Height) / 2);
         }
         var area = Screen.FromRectangle(anchor).WorkingArea;
         var anchorInLowerHalf = anchor.Top + anchor.Height / 2 > area.Top + area.Height / 2;
@@ -322,6 +334,40 @@ internal sealed class SettingsForm : Form
         var y = anchorInLowerHalf ? anchor.Bottom - Height : anchor.Top;
         y = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - Height));
         return new Point(x, y);
+    }
+
+    private void UpdateScrollBounds()
+    {
+        _maxScroll = Math.Max(0, _scrollContentBottom - ClientSize.Height);
+        ScrollTo(Math.Min(_scrollOffset, _maxScroll));
+    }
+
+    private void ScrollTo(int value)
+    {
+        var next = Math.Clamp(value, 0, _maxScroll);
+        var delta = next - _scrollOffset;
+        if (delta == 0) return;
+        _scrollOffset = next;
+        foreach (var control in _scrollControls)
+        {
+            control.Top -= delta;
+            var visibleTop = Math.Clamp(_scrollTop - control.Top, 0, control.Height);
+            var visibleBottom = Math.Clamp(ClientSize.Height - control.Top, 0, control.Height);
+            if (visibleTop == 0 && visibleBottom == control.Height)
+                control.Region = null;
+            else
+            {
+                using var clip = new Region(new Rectangle(0, visibleTop, control.Width, Math.Max(0, visibleBottom - visibleTop)));
+                control.Region = clip.Clone();
+            }
+        }
+        Invalidate(true);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (_maxScroll > 0) ScrollTo(_scrollOffset - (int)Math.Round(e.Delta / 120d * S(64)));
     }
 
     internal void FlushPendingInput()
@@ -479,27 +525,27 @@ internal sealed class SettingsForm : Form
     }
 
     internal bool IsInsideReadingPlate(Control control) =>
-        _cards.Any(card => card.Contains(control.Left + control.Width / 2, control.Top + control.Height / 2));
+        _cards.Any(card => card.Contains(control.Left + control.Width / 2, control.Top + control.Height / 2 + _scrollOffset));
 
     internal Color ControlSurfaceColor(Control control)
     {
         var ios = ActiveIosPalette;
-        var center = new Point(control.Left + control.Width / 2, control.Top + control.Height / 2);
+        var center = new Point(control.Left + control.Width / 2, control.Top + control.Height / 2 + _scrollOffset);
         return _cards.Any(card => card.Contains(center)) ? ios.CardSurface : ios.WindowSurface;
     }
 
     internal Rectangle? SegmentTrackFor(Control control)
     {
-        var center = new Point(control.Left + control.Width / 2, control.Top + control.Height / 2);
+        var center = new Point(control.Left + control.Width / 2, control.Top + control.Height / 2 + _scrollOffset);
         foreach (var track in _segmentTracks)
-            if (track.Contains(center)) return track;
+            if (track.Contains(center)) return new Rectangle(track.X, track.Y - _scrollOffset, track.Width, track.Height);
         return null;
     }
 
     /// <summary>iOS tertiary fill is a translucent grey, so a track is darker on the grey page than on
     /// a white card. Returns whether the track stands directly on the page.</summary>
     internal bool SegmentTrackOnPage(Rectangle track) =>
-        !_cards.Any(card => card.Contains(track.Left + track.Width / 2, track.Top + track.Height / 2));
+        !_cards.Any(card => card.Contains(track.Left + track.Width / 2, track.Top + track.Height / 2 + _scrollOffset));
 
     internal Color SegmentTrackColor(Rectangle track) =>
         SegmentTrackOnPage(track) ? ActiveIosPalette.ControlFill : ActiveIosPalette.SegmentedTrack;
@@ -550,12 +596,20 @@ internal sealed class SettingsForm : Form
         base.OnPaint(e);
         var ios = ActiveIosPalette;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var state = e.Graphics.Save();
+        if (_scrollControls.Count > 0)
+            e.Graphics.SetClip(new Rectangle(0, _scrollTop, ClientSize.Width, Math.Max(0, ClientSize.Height - _scrollTop)));
+        e.Graphics.TranslateTransform(0, -_scrollOffset);
         foreach (var card in _cards)
             Ios18Palette.FillRoundedCard(e.Graphics, card, CardRadius, ios.CardSurface, Color.Transparent, 0f);
         using (var separator = new Pen(ios.Separator, 1f))
             foreach (var (y, left, right) in _separators) e.Graphics.DrawLine(separator, left, y, right, y);
         foreach (var track in _segmentTracks)
-            Ios18Palette.FillRoundedCard(e.Graphics, track, track.Height / 2f, SegmentTrackColor(track), Color.Transparent, 0f);
+        {
+            var visibleTrack = new Rectangle(track.X, track.Y - _scrollOffset, track.Width, track.Height);
+            Ios18Palette.FillRoundedCard(e.Graphics, track, track.Height / 2f, SegmentTrackColor(visibleTrack), Color.Transparent, 0f);
+        }
+        e.Graphics.Restore(state);
         if (_smoothEdge is null || !_smoothEdge.Visible)
         {
             using var outline = Ios18Palette.RoundedRect(new RectangleF(0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f), S(OuterRadiusDip));
@@ -580,6 +634,7 @@ internal sealed class SettingsForm : Form
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
+        if (_scrollControls.Count > 0) UpdateScrollBounds();
         var inset = Math.Max(2, S(2));
         using var shape = Ios18Palette.RoundedRect(
             new RectangleF(inset, inset, Math.Max(1, Width - 2 * inset), Math.Max(1, Height - 2 * inset)),
@@ -613,6 +668,13 @@ internal sealed class SettingsForm : Form
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
         if (keyData == Keys.Escape && ActiveControl is not IosValueField) { GoBack(); return true; }
+        if (_maxScroll > 0 && ActiveControl is not IosValueField)
+        {
+            if (keyData == Keys.PageDown) { ScrollTo(_scrollOffset + ClientSize.Height - _scrollTop - S(50)); return true; }
+            if (keyData == Keys.PageUp) { ScrollTo(_scrollOffset - ClientSize.Height + _scrollTop + S(50)); return true; }
+            if (keyData == Keys.Home) { ScrollTo(0); return true; }
+            if (keyData == Keys.End) { ScrollTo(_maxScroll); return true; }
+        }
         return base.ProcessCmdKey(ref message, keyData);
     }
 
@@ -998,7 +1060,7 @@ internal sealed class GlassButton : Button
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             PaintButton(graphics);
         }
-        e.Graphics.DrawImageUnscaled(buffer, 0, 0);
+        Ios18Palette.DrawExact(e.Graphics, buffer, new Rectangle(0, 0, Width, Height));
     }
 
     private void PaintButton(Graphics graphics)

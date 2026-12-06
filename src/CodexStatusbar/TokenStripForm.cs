@@ -1777,21 +1777,18 @@ internal sealed class TokenStripForm : Form
 
         var speedHeaderTop=bounds.Top+D(OverlayLayoutCalculator.FirstCardTopDip-24);
         Section(CodexUi.T("速度","Speed"),speedHeaderTop);
-        var tilesTop=bounds.Top+D(OverlayLayoutCalculator.FirstCardTopDip-2);
+        var tilesTop=bounds.Top+D(OverlayLayoutCalculator.FirstCardTopDip);
         var speedCard=new Rectangle(left,tilesTop,width,D(TilesHeightDip));
         DrawSpeedTiles(graphics,speedCard,unit,ios,sectionFont,cardRadius);
         var rowHeight=layout.ExpandedRowHeight;
-        var conversationSectionTop=speedCard.Bottom+D(18);
-        Section(CodexUi.T("当前对话","Conversation"),conversationSectionTop);
-        var conversationCell=new Rectangle(left,conversationSectionTop+D(22),width,rowHeight);
+        // The conversation's own cell continues the tile grid: one tile gap below it, no header.
+        var conversationCell=new Rectangle(left,speedCard.Bottom+D(12),width,Math.Min(rowHeight,D(ConversationCellDip)));
         Ios18Palette.FillRoundedCard(graphics,conversationCell,cardRadius,ios.CardSurface,Color.Transparent,0f);
-        var conversationLabel=CodexUi.T("本对话","This chat");
-        var conversationLabelWidth=MeasureWidth(graphics,conversationLabel,labelFont)+D(16);
-        DrawAlignedText(graphics,conversationLabel,labelFont,new Rectangle(contentLeft,conversationCell.Top,conversationLabelWidth,conversationCell.Height),
-            ios.TextPrimary,TextAlignment.Near,false);
-        DrawAlignedText(graphics,string.IsNullOrWhiteSpace(_presentation.ConversationTitle) ? "—" : _presentation.ConversationTitle,valueFont,
-            new Rectangle(contentLeft+conversationLabelWidth,conversationCell.Top,contentWidth-conversationLabelWidth,conversationCell.Height),
-            ios.TextSecondary,TextAlignment.Far,false);
+        // The conversation's name is the cell's content, so it is the primary text on the leading edge.
+        var conversationTitle=_presentation.ConversationTitle;
+        DrawAlignedText(graphics,string.IsNullOrWhiteSpace(conversationTitle) ? CodexUi.T("本对话","This chat") : conversationTitle,labelFont,
+            new Rectangle(contentLeft,conversationCell.Top,contentWidth,conversationCell.Height),
+            string.IsNullOrWhiteSpace(conversationTitle) ? ios.TextSecondary : ios.TextPrimary,TextAlignment.Near,false);
 
         int Group(OverlayMetric r)=>r.Field switch
         {
@@ -1831,10 +1828,31 @@ internal sealed class TokenStripForm : Form
             {
                 var rowTop=card.Top+(i-start)*rowHeight;
                 if(i>start)graphics.FillRectangle(separator,card.Left+D(16),rowTop,card.Width-D(16),hairline);
-                DrawExpandedRow(graphics,rows[i],new Rectangle(card.Left+D(16),rowTop,card.Width-D(32),rowHeight),labelFont,valueFont);
+                var (panelValue,panelColor)=PanelValue(rows[i]);
+                DrawExpandedRow(graphics,rows[i],new Rectangle(card.Left+D(16),rowTop,card.Width-D(32),rowHeight),labelFont,valueFont,panelValue,panelColor);
             }
             top=card.Bottom+D(20);
             start=end+1;
+        }
+    }
+
+    /// <summary>Front-page value: token counts in the strip's compact form (exact counts stay on the
+    /// statistics page), and the strip's token purple and cache-hit colour on the two key figures.</summary>
+    private (string Value, Color? Color) PanelValue(OverlayMetric metric)
+    {
+        var dark=_palette.Background.GetBrightness()<0.5f;
+        switch(metric.Field)
+        {
+            case DisplayField.Total or DisplayField.Input or DisplayField.CacheHit or DisplayField.CacheMiss
+                or DisplayField.Output or DisplayField.Reasoning
+                when long.TryParse(metric.Value,NumberStyles.AllowThousands,CultureInfo.InvariantCulture,out var tokens):
+                return (MetricFormat.CompactTokens(tokens),
+                    metric.Field==DisplayField.Total ? (dark ? Color.FromArgb(191,90,242) : Color.FromArgb(155,58,235)) : null);
+            case DisplayField.CacheHitRate
+                when metric.Value.EndsWith('%') && double.TryParse(metric.Value[..^1],NumberStyles.Float,CultureInfo.InvariantCulture,out var pct):
+                return (pct.ToString("0.0",CultureInfo.InvariantCulture)+"%",CacheHitColor(pct,dark));
+            default:
+                return (metric.Value,null);
         }
     }
 
@@ -1854,7 +1872,7 @@ internal sealed class TokenStripForm : Form
                 ? value.ToString("N1",CultureInfo.InvariantCulture) : raw;
         }
         using var valueFont=CodexUi.UiFont(18.5f*scale/100f,semibold:true);
-        using var unitFont=CodexUi.UiFont(10.5f*scale/100f);
+        using var unitFont=CodexUi.UiFont(11.25f*scale/100f,semibold:true);
         void At(string text,Font font,float left,float width,float baseline,Color color)
         {
             var top=baseline-AppleText.BaselineOffset(g,font);
@@ -1863,14 +1881,14 @@ internal sealed class TokenStripForm : Form
         var primary=_presentation.Primary;
         var isSpeed=primary.Field is DisplayField.AverageSpeed or DisplayField.Tps;
         var peak=_presentation.ExpandedRows.FirstOrDefault(r=>r.Field==DisplayField.PeakSpeed)?.Value;
-        var coverage=_presentation.TimingCoverage?.Replace("/"," / ",StringComparison.Ordinal);
-        var rawSource=_presentation.TimingSourceText;
-        var shortSource=rawSource switch
+        var coverageParts=_presentation.TimingCoverage?.Split('/',2,StringSplitOptions.TrimEntries);
+        var timedValue=coverageParts is { Length: 2 } ? coverageParts[0] : _presentation.TimingCoverage ?? "—";
+        var timedSuffix=coverageParts is { Length: 2 } ? "/ "+coverageParts[1]+CodexUi.T(" 次","") : CodexUi.T("次","");
+        var shortSource=_presentation.TimingSourceText switch
         {
-            "网关精确计时" => "网关",
-            "网关与日志混合" => "混合",
-            "客户端日志估算" => "日志",
-            _ => rawSource
+            "网关精确计时" or "Gateway timing" => CodexUi.T("网关","Gateway"),
+            "网关与日志计时" or "Hybrid timing" => CodexUi.T("混合","Hybrid"),
+            var other => other
         };
         var source=shortSource is { Length: > 0 } text ? " · "+text : "";
         var tiles=new[]
@@ -1878,7 +1896,7 @@ internal sealed class TokenStripForm : Form
             (isSpeed?CodexUi.T("平均速度","Average speed"):primary.ExpandedLabel,isSpeed?Speed(primary.Value):primary.Value,isSpeed?"tok/s":""),
             (CodexUi.T("最近一次","Last response"),Speed(_presentation.LastResponseText),"tok/s"),
             (CodexUi.T("峰值","Peak"),Speed(peak),"tok/s"),
-            (CodexUi.T("已计时","Timed")+source,coverage??"—",CodexUi.T("次","")),
+            (CodexUi.T("已计时","Timed")+source,timedValue,timedSuffix),
         };
         var gap=P(12);
         var tileWidth=(area.Width-gap)/2f;
@@ -1915,10 +1933,10 @@ internal sealed class TokenStripForm : Form
                     var baseCol = SpeedTierColor(tileTps, isDarkPanel);
                     if (_stripActivityLive)
                     {
-                        var valTop = tile.Top + P(50) - AppleText.BaselineOffset(g, activeValueFont);
-                        var valRect = new Rectangle((int)Math.Round(left), (int)Math.Round(valTop), Math.Max(4, (int)Math.Ceiling(width)), (int)Math.Ceiling(P(34)));
-                        DrawRainbowShimmerText(g, value, activeValueFont, valRect, baseCol, isDarkPanel, index * 0.16f, false,
-                            OverlayRenderMetrics.Create(CurrentLayout!.Dpi, CurrentLayout.ScalePercent));
+                        // Same renderer, width and baseline as the static figure, so "tok/s" never moves.
+                        var valTop = MathF.Round(tile.Top + P(50) - AppleText.BaselineOffset(g, activeValueFont));
+                        var (colors, positions) = RainbowShimmerStops(baseCol, isDarkPanel, index * 0.16f);
+                        AppleText.DrawGradient(g, value, activeValueFont, new RectangleF(MathF.Round(left), valTop, width, P(60)), colors, positions);
                     }
                     else
                     {
@@ -1944,14 +1962,14 @@ internal sealed class TokenStripForm : Form
     internal const int PanelMarginDip = 20;
     /// <summary>Corner radius of the panel; <see cref="OverlayRenderMetrics.PanelRadius"/> scales it.</summary>
     internal const int PanelCornerRadiusDip = 40;
-    /// <summary>Settings symbol: 26 DIP of ink and no backing shape (the user rejected a circle behind
-    /// it, and a caption under it; 22 and 24 were too small, 28 too large), centred on the top-right
-    /// corner's centre.</summary>
+    /// <summary>Settings symbol: 22 DIP of ink, the iOS glyph size beside a 17 pt navigation title, with
+    /// no backing shape (the user rejected a circle behind it, and a caption under it), centred on the
+    /// top-right corner's centre.</summary>
     internal const int SettingsGlyphDip = 22;
     /// <summary>The tiles start as far below the settings glyph as the glyph is from the top and right
     /// edges, which puts them one corner diameter from the top whatever the glyph's size.</summary>
     internal const int TilesTopDip = PanelCornerRadiusDip * 2;
-    internal const int TilesHeightDip = 140;
+    internal const int TilesHeightDip = 132;
     /// <summary>Height of the conversation's own cell, one standard row.</summary>
     internal const int ConversationCellDip = 50;
     /// <summary>Text margin shared by every label on the left and by "Done" and row values on the right.</summary>
@@ -2054,12 +2072,15 @@ internal sealed class TokenStripForm : Form
         OverlayMetric metric,
         Rectangle bounds,
         Font labelFont,
-        Font valueFont)
+        Font valueFont,
+        string? value = null,
+        Color? valueColor = null)
     {
+        value ??= metric.Value;
         // Reserve the actual value width, not an arbitrary half-column. Long Chinese context labels
         // then receive the remaining room and can wrap instead of disappearing behind the value.
         var gap = (int)Math.Ceiling(12 * graphics.DpiX / 96d);
-        var valueWidth = MeasureWidth(graphics,metric.Value,valueFont)+gap;
+        var valueWidth = MeasureWidth(graphics,value,valueFont)+gap;
         var labelWidth = Math.Max(0,bounds.Width-valueWidth-gap);
         var localized = labelFont;
         var ios = Ios18Palette.FromOverlay(_palette);
@@ -2069,16 +2090,15 @@ internal sealed class TokenStripForm : Form
         else
         {
             using var smaller=CodexUi.FontForText(metric.ExpandedLabel,Math.Max(9.5f,labelFont.Size-.5f));
-            using var brush=new SolidBrush(ios.TextPrimary);
-            using var wrap=new StringFormat{LineAlignment=StringAlignment.Center,Trimming=StringTrimming.None};
-            graphics.DrawString(metric.ExpandedLabel,smaller,brush,new Rectangle(bounds.Left,bounds.Top,labelWidth,bounds.Height),wrap);
+            DrawAlignedText(graphics,metric.ExpandedLabel,smaller,new Rectangle(bounds.Left,bounds.Top,labelWidth,bounds.Height),
+                ios.TextPrimary,TextAlignment.Near,false);
         }
         DrawAlignedText(
             graphics,
-            metric.Value,
+            value,
             valueFont,
             new Rectangle(bounds.Right-valueWidth,bounds.Top,valueWidth,bounds.Height),
-            ios.TextSecondary,
+            valueColor ?? ios.TextSecondary,
             TextAlignment.Far,
             shadow: false);
     }
@@ -2411,6 +2431,15 @@ internal sealed class TokenStripForm : Form
             graphics.DrawString(text, font, nearBrush, new RectangleF(bounds.X, bounds.Y + offset, bounds.Width, bounds.Height), format);
         }
 
+        var (colors, positions) = RainbowShimmerStops(baseColor, dark, phaseOffset);
+        using var brush = new LinearGradientBrush(bounds, baseColor, baseColor, LinearGradientMode.Horizontal);
+        brush.InterpolationColors = new ColorBlend { Colors = colors, Positions = positions };
+        graphics.DrawString(text, font, brush, bounds, format);
+    }
+
+    /// <summary>Gradient stops of the synchronized 2.4 s rainbow wave at the current moment.</summary>
+    private static (Color[] Colors, float[] Positions) RainbowShimmerStops(Color baseColor, bool dark, float phaseOffset)
+    {
         // Synchronized 2.4s Apple Intelligence rainbow wave sweeping left-to-right across the strip.
         var periodTicks = Stopwatch.Frequency * 2.4;
         var phase = (float)(((Stopwatch.GetTimestamp() / periodTicks) - phaseOffset) % 1.0);
@@ -2427,13 +2456,7 @@ internal sealed class TokenStripForm : Form
         var cPink   = dark ? Color.FromArgb(255, 64, 130)  : Color.FromArgb(255, 45, 110);
         var cCyan   = dark ? Color.FromArgb(40, 235, 225)  : Color.FromArgb(0, 190, 215);
 
-        using var brush = new LinearGradientBrush(bounds, baseColor, baseColor, LinearGradientMode.Horizontal);
-        brush.InterpolationColors = new ColorBlend
-        {
-            Colors = new[] { baseColor, cBlue, cViolet, cPink, cCyan, baseColor },
-            Positions = new[] { 0f, p0, p1, p2, p3, 1f }
-        };
-        graphics.DrawString(text, font, brush, bounds, format);
+        return (new[] { baseColor, cBlue, cViolet, cPink, cCyan, baseColor }, new[] { 0f, p0, p1, p2, p3, 1f });
     }
 
     /// <summary>The strip's leading glyph, split from the numbers so it can be drawn at its own size.</summary>
