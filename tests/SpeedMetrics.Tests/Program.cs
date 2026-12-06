@@ -914,4 +914,33 @@ finally{foreach(var suffix in new[]{"",".bak",".unreadable"})if(File.Exists(heal
     Check(Math.Abs(other.CurrentSegment!.TimedOutputTokens - (13 * theirs + 13)) <= 5,
         "a two-letter answer that reported 4000 tokens is credited with the answer, not the thinking behind it");
 }
+
+// 2026-12-06: long tool results are recognised from their first bytes and skipped unparsed.
+{
+    const long T0 = 1_800_000_000_000;
+    var bulk = new string('x', 6000);
+    // Codex writes the envelope in this order: timestamp, ordinal, type, payload.
+    string Logged(string record, object payload, long at) => "{\"timestamp\":\"" + DateTimeOffset.FromUnixTimeMilliseconds(at).ToString("O") + "\",\"ordinal\":7,\"type\":\"" + record + "\",\"payload\":" + JsonSerializer.Serialize(payload) + "}";
+    var toolResult = Logged("response_item", new { type = "function_call_output", call_id = "c1", output = bulk }, T0 + 20000);
+    Check(RolloutLines.IsBulkyToolOutput(toolResult, out var toolAt) && toolAt == T0 + 20000,
+        "a long tool result is recognised from its envelope and keeps its timestamp");
+    Check(RolloutLines.IsBulkyToolOutput(System.Text.Encoding.UTF8.GetBytes(toolResult))
+        && RolloutLines.IsBulkyToolOutput(new System.Text.StringBuilder(toolResult), out var builderAt) && builderAt == toolAt,
+        "bytes, text and a line buffer are recognised alike");
+    Check(!RolloutLines.IsBulkyToolOutput(Logged("response_item", new { type = "function_call_output", output = "short" }, T0), out _)
+        && !RolloutLines.IsBulkyToolOutput(Logged("response_item", new { type = "function_call", arguments = bulk }, T0), out _)
+        && !RolloutLines.IsBulkyToolOutput(Logged("response_item", new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = bulk } } }, T0), out _)
+        && !RolloutLines.IsBulkyToolOutput(Logged("token_usage_record", new { note = bulk + "\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"" }, T0), out _),
+        "short tool results, tool calls, model text and other records are always parsed");
+
+    var skipped = new ResponseSpeedAnalyzer();
+    Begin(skipped, "turn-1", T0);
+    Item(skipped, T0 + 900, T0 + 4000, "Reasoning");
+    skipped.ObserveLine(Row("token_usage_record", new { response_id = "skip-1", turn_id = "turn-1", usage = new { output_tokens = 300, reasoning_output_tokens = 200 } }, T0 + 6000));
+    skipped.ObserveLine(toolResult);
+    Item(skipped, T0 + 20500, T0 + 21900, "AgentMessage");
+    skipped.ObserveLine(Row("token_usage_record", new { response_id = "skip-2", turn_id = "turn-1", usage = new { output_tokens = 150, reasoning_output_tokens = 0 } }, T0 + 22000));
+    Check(skipped.SessionTimedResponses == 2 && skipped.SessionBufferedBurstResponses == 0 && skipped.TimedMilliseconds == 6600,
+        "a skipped tool result still marks when the next request could begin");
+}
 Console.WriteLine($"RESULT {checks} checks passed");

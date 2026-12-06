@@ -628,17 +628,16 @@ internal sealed class TokenStripForm : Form
 
     private void SyncSpeedAnimationTimer()
     {
-        var isExpanded = CurrentLayout?.State == OverlayVisualState.Expanded;
         var needsRolling = (_targetStripTps is double t && _displayStripTps is double d && Math.Abs(t - d) >= 0.05)
             || (_targetStripTokens is double tt && _displayStripTokens is double dt && Math.Abs(tt - dt) >= 0.5)
             || (_targetStripCachePct is double tc && _displayStripCachePct is double dc && Math.Abs(tc - dc) >= 0.05);
-        // Active task -> rainbow flows in BOTH collapsed strip (up to 60 Hz) and expanded menu (smooth 30 Hz).
+        // Active task -> rainbow flows in both the collapsed strip and the expanded menu at 30 Hz. The
+        // colour drifts slowly, so 60 Hz looked the same and redrew the whole surface twice as often.
         // Idle (Ready) -> zero shimmer, calm static colors, 0% CPU once numbers settle.
         var shouldRun = Visible && IsHandleCreated && !IsDisposed && !_panelSpringTimer.Enabled && (_stripActivityLive || needsRolling);
         if (shouldRun)
         {
-            var hz = isExpanded ? 30 : Math.Min(DisplayRefreshRate.ForControl(this), 60);
-            _speedAnimTimer.SetTargetRefreshHz(hz);
+            _speedAnimTimer.SetTargetRefreshHz(30);
             if (!_speedAnimTimer.Enabled)
             {
                 _speedAnimLastTimestamp = Stopwatch.GetTimestamp();

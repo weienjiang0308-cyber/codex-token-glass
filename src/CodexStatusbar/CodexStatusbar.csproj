@@ -19,6 +19,8 @@
       file. The release is identified by its version and its SHA-256.
     -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- A small background tool: keep the managed heap compact rather than fast to grow. -->
+    <TieredPGO>false</TieredPGO>
     <Authors>soleillevant0125; CodexStatusbar contributors</Authors>
     <Description>Windows companion status strip for Codex Desktop: real-time tok/s throughput, token usage, cache hit rate, and iOS-style interactive panels.</Description>
     <RepositoryUrl>https://github.com/weienjiang0308-cyber/codex-token-glass</RepositoryUrl>
@@ -33,6 +35,9 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
 
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Codex.SpeedMetrics\Codex.SpeedMetrics.csproj" />
     <Compile Include="..\Codex.SpeedMetrics\HostTokenizer.cs" Link="Speed\HostTokenizer.cs" />

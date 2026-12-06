@@ -70,7 +70,7 @@ internal sealed class UiFrameClock : IDisposable
     {
         var clamped = Math.Clamp(hz, 30, 240);
         Interlocked.Exchange(ref _frameTicks, Math.Max(1L, System.Diagnostics.Stopwatch.Frequency / clamped));
-        _pollMs = clamped >= 120 ? 1 : 3;
+        _pollMs = clamped >= 120 ? 1 : clamped > 30 ? 3 : 8;
         if (_active && !_disposed) _timer.Change(0, _pollMs);
     }
     public void Start()

@@ -433,12 +433,26 @@ public sealed class ResponseSpeedAnalyzer
     public void ObserveLine(string line)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
+        if (RolloutLines.IsBulkyToolOutput(line, out var toolOutputAt))
+        {
+            ObserveToolOutput(toolOutputAt);
+            return;
+        }
         try
         {
             using var doc = JsonDocument.Parse(line);
             ObserveRecord(doc.RootElement);
         }
         catch (JsonException) { /* A malformed record cannot invent a rate. */ }
+    }
+
+    /// <summary>A tool result marks a moment at which the next reply had not begun; nothing else in
+    /// it matters to the speed.</summary>
+    public void ObserveToolOutput(long at)
+    {
+        if (at <= 0) return;
+        _activityBeforeResponse.Add(at);
+        if (_activityBeforeResponse.Count > 256) _activityBeforeResponse.RemoveRange(0, 128);
     }
 
     public void ObserveRecord(JsonElement record)
@@ -1377,7 +1391,8 @@ internal sealed class IncrementalSpeedFile
                 {
                     if (chars[i] == '\n')
                     {
-                        if (_pending.Length <= MaximumLine) Analyzer.ObserveLine(_pending.ToString());
+                        if (RolloutLines.IsBulkyToolOutput(_pending, out var toolOutputAt)) Analyzer.ObserveToolOutput(toolOutputAt);
+                        else if (_pending.Length <= MaximumLine) Analyzer.ObserveLine(_pending.ToString());
                         _pending.Clear();
                         if (_pending.Capacity > 1024 * 1024) _pending.Capacity = 64 * 1024;
                     }

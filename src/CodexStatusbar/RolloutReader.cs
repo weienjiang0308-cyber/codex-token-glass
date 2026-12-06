@@ -329,6 +329,12 @@ internal sealed class RolloutReader
             return;
         }
 
+        if (Codex.SpeedMetrics.RolloutLines.IsBulkyToolOutput(buffer.AsSpan(start, count)))
+        {
+            State.LineCount++;
+            return;
+        }
+
         var line = Encoding.UTF8.GetString(buffer, start, count).Trim();
         if (line.Length == 0)
         {

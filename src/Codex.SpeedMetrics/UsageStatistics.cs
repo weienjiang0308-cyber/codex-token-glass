@@ -317,7 +317,8 @@ public sealed class UsageLedger
                     if (chars[i] == '\n')
                     {
                         _lineNumber++;
-                        if (_pending.Length <= 8 * 1024 * 1024) Parse(_pending.ToString());
+                        if (RolloutLines.IsBulkyToolOutput(_pending, out _)) { }
+                        else if (_pending.Length <= 8 * 1024 * 1024) Parse(_pending.ToString());
                         else Errors++;
                         _pending.Clear();
                         if (_pending.Capacity > 64 * 1024) _pending.Capacity = 64 * 1024;
