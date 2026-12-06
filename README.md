@@ -8,11 +8,11 @@
 
 ## 界面预览
 
+![V2.0 iOS 风格用量设置界面](assets/screenshots/windows/v2.0-settings.png)
+
 ![V2.0 三页总览：控制面板、用量设置、用量统计](assets/screenshots/windows/v2.0-overview.png)
 
 *从左到右：控制面板、用量设置、用量统计（三页统一 500×932 圆角卡片与苹果风交互动画）。*
-
-![底部彩色状态条与控制面板](assets/screenshots/windows/v2.0-panel-with-strip.png)
 
 ---
 
