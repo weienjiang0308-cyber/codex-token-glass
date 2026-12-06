@@ -14,6 +14,7 @@ public sealed class VisibleTextWindow
 {
     public static Func<string, int>? TokenCounter { private get; set; }
     public static Func<string, int>? StablePrefixLength { private get; set; }
+    public static bool CanCount => TokenCounter is not null;
     private readonly Dictionary<string, (string Text, int Count, bool Complete)> _texts = new(StringComparer.Ordinal);
     public const int SampleMilliseconds = 250;
     public const int WindowMilliseconds = 2000;

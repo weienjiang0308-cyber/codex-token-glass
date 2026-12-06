@@ -19,7 +19,7 @@ public sealed record UsageConflict(string ResponseId, string Thread, string Reas
     long? SecondaryInput, long? SecondaryCached, long? SecondaryOutput);
 
 public sealed record UsageTotals(long Input, long Cached, long Output, long Reasoning,
-    decimal KnownApiUsd, int Responses, int UnpricedResponses,
+    int Responses,
     long CacheKnownInput = -1, int CacheKnownResponses = 0, int CacheUnknownResponses = 0,
     int ConflictResponses = 0, bool RequestCountExact = true)
 {
@@ -29,9 +29,8 @@ public sealed record UsageTotals(long Input, long Cached, long Output, long Reas
     public static UsageTotals Sum(IEnumerable<UsageEntry> entries)
     {
         long input = 0, cached = 0, cacheKnownInput = 0, output = 0, reasoning = 0;
-        decimal cost = 0; int count = 0, unknown = 0, cacheKnown = 0, cacheUnknown = 0, conflicts = 0;
+        int count = 0, cacheKnown = 0, cacheUnknown = 0, conflicts = 0;
         var requestCountExact = true;
-        var prices = ApiEquivalent.Prices;
         foreach (var e in entries)
         {
             input += e.Input;
@@ -48,42 +47,9 @@ public sealed record UsageTotals(long Input, long Cached, long Output, long Reas
             output += e.Output; reasoning += e.Reasoning; count++;
             if (e.HasSourceConflict) conflicts++;
             if (!e.RequestCountKnown) requestCountExact = false;
-            var value = ApiEquivalent.Price(e, prices);
-            if (value is decimal n) cost += n; else unknown++;
         }
-        return new(input, cached, output, reasoning, cost, count, unknown,
+        return new(input, cached, output, reasoning, count,
             cacheKnownInput, cacheKnown, cacheUnknown, conflicts, requestCountExact);
-    }
-}
-
-/// <summary>2026-11-01 published Standard API equivalent, USD. Never a subscription bill.
-/// Unknown models and cache-write TTL are deliberately unpriced. Per-request long context matters.</summary>
-public static class ApiEquivalent
-{
-    public const string Source = "https://developers.openai.com/api/docs/pricing";
-    private static IReadOnlyDictionary<string, ModelPrice> _prices = new Dictionary<string, ModelPrice>
-    {
-        ["gpt-6.1-sol"] = ModelPrice.Baseline("gpt-6.1-sol",2m,.10m,10m),
-        ["gpt-6.1-terra"] = ModelPrice.Baseline("gpt-6.1-terra",1m,.05m,5m),
-        ["gpt-6-astra"] = ModelPrice.Baseline("gpt-6-astra",10m,1m,50m),
-        ["gpt-6-sol"] = ModelPrice.Baseline("gpt-6-sol",2m,.20m,10m)
-    };
-    public static IReadOnlyDictionary<string, ModelPrice> Prices => System.Threading.Volatile.Read(ref _prices);
-    public static void SetPrices(IEnumerable<ModelPrice> prices) => System.Threading.Volatile.Write(ref _prices,
-        prices.ToDictionary(p=>p.Model,StringComparer.Ordinal));
-    public static decimal? Price(UsageEntry e) => Price(e,Prices);
-    public static decimal? Price(UsageEntry e, IReadOnlyDictionary<string,ModelPrice> prices)
-    {
-        if (e.CacheWrite > 0) return null; // rollout does not identify 30m versus 12h cache write
-        if (!prices.TryGetValue(e.Model,out var rate)) return null;
-        if (rate.Cached is null && e.Cached > 0) return null;
-        var input=rate.Input;var cached=rate.Cached??0;var output=rate.Output;
-        if (rate.LongThreshold is long threshold && e.Input>threshold)
-        {
-            if(rate.LongInputMultiplier is null || rate.LongOutputMultiplier is null || (e.Cached>0&&rate.LongCachedMultiplier is null))return null;
-            input*=rate.LongInputMultiplier.Value;output*=rate.LongOutputMultiplier.Value;cached*=rate.LongCachedMultiplier??1;
-        }
-        return ((e.Input - e.Cached) * input + e.Cached * cached + e.Output * output) / 1_000_000m;
     }
 }
 

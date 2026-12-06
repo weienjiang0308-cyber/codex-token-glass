@@ -16,7 +16,7 @@ internal static class StatisticsPublicDemo
             "gpt-6.1-sol",200000+i*5000,160000,0,3000+i*100,1200)).ToArray();
         var names=new Dictionary<string,string>{{"chat-0","界面修复与交互优化"},{"chat-1","文档整理和内容审查"},{"chat-2","API 接口开发与调试"}};
         typeof(UsageStatisticsService).GetProperty("Current")!.SetValue(service,
-            new StatisticsSnapshot(entries,new Dictionary<DateOnly,long>(),null,now,null,0,0,"合成数据演示",names));
+            new StatisticsSnapshot(entries,new Dictionary<DateOnly,long>(),null,now,null,0,0,names));
         var selected=new TokenSnapshot("chat-0","",0,0,0,0,0,0,0,now.UtcDateTime,TurnId:"turn");
         using var form=new StatisticsForm(service,()=>selected,()=>OverlayThemePalette.For(OverlayThemeKind.Light));
         for(var tab=0;tab<5;tab++)using(var bitmap=form.Preview(1,tab))bitmap.Save(Path.Combine(output,$"statistics-{tab}.png"));

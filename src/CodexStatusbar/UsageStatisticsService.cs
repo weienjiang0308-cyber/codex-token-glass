@@ -7,12 +7,11 @@ namespace CodexStatusbar;
 
 internal sealed record StatisticsSnapshot(IReadOnlyList<UsageEntry> Entries,
     IReadOnlyDictionary<DateOnly, long> OfficialDays, DateTimeOffset? OfficialFetched,
-    DateTimeOffset LocalFetched, string? Error, int ReadErrors, int LegacyFiles, string PriceStatus = "价格待核对", IReadOnlyDictionary<string,string>? ThreadNames = null, IReadOnlyList<MonthlyApiValue>? Monthly = null);
+    DateTimeOffset LocalFetched, string? Error, int ReadErrors, int LegacyFiles, IReadOnlyDictionary<string,string>? ThreadNames = null, IReadOnlyList<MonthlyApiValue>? Monthly = null);
 
 internal sealed class UsageStatisticsService : IDisposable
 {
     private readonly UsageLedger _ledger = new(MagpieGatewayTimingStore.TryCreateDefault());
-    private readonly OfficialPriceUpdater _prices = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly string _sessions;
     private readonly string _cache;
@@ -39,7 +38,7 @@ internal sealed class UsageStatisticsService : IDisposable
                 try { await RefreshAsync(_stop.Token); }
                 catch (Exception ex) when (ex is not OperationCanceledException || !_stop.IsCancellationRequested)
                 {
-                    if (Current is { } last) Current = last with { Error = "统计刷新失败（" + ex.GetType().Name + "）；稍后重试" };
+                    if (Current is { } last) Current = last with { Error = CodexUi.T($"统计刷新失败（{ex.GetType().Name}），稍后重试", $"Stats refresh failed ({ex.GetType().Name}), retrying") };
                 }
                 await Task.Delay(TimeSpan.FromSeconds(10), _stop.Token);
             }
@@ -59,25 +58,24 @@ internal sealed class UsageStatisticsService : IDisposable
                 using var cached = JsonDocument.Parse(await File.ReadAllTextAsync(_cache, token));
                 days = ReadDays(cached.RootElement.GetProperty("result"));
                 fetched = cached.RootElement.GetProperty("fetched").GetDateTimeOffset();
-                error = "正在核对官方缓存…";
+                error = CodexUi.T("正在核对官方缓存…", "Checking official cache…");
             }
             catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or KeyNotFoundException) { }
         }
         // Full history once, then appended bytes only. Independent of selected foreground conversation.
         try { _ledger.Refresh(_sessions); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = "本地日志暂不可读"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = CodexUi.T("本地日志读取失败", "Can't read local logs"); }
         var names=_ledger.Entries.Select(e=>e.Thread).Distinct().ToDictionary(id=>id,
             id=>StateDatabase.TryReadDisplayThread(StateDatabase.ResolvePathForSessionsRoot(_sessions),id)?.Title ?? id);
-        Current = new(_ledger.Entries, days, fetched, DateTimeOffset.UtcNow, error, _ledger.Errors, _ledger.LegacyFiles, _prices.Status, names, Current?.Monthly);
-        await _prices.Refresh(_ledger.Entries.Select(e => e.Model), force, token);
+        Current = new(_ledger.Entries, days, fetched, DateTimeOffset.UtcNow, error, _ledger.Errors, _ledger.LegacyFiles, names, Current?.Monthly);
         IReadOnlyList<MonthlyApiValue>? monthly=Current?.Monthly;
         try
         {
             monthly=MonthlyApiArchive.Save(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CodexStatusbar","monthly-api-equivalent.json"),_ledger.Entries,DateOnly.FromDateTime(DateTime.UtcNow));
         }
-        catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException){error="月度汇总暂未写入本机";}
-        Current = Current! with { PriceStatus = _prices.Status, Monthly=monthly, Error=error };
+        catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException){error=CodexUi.T("月度汇总保存失败","Can't save monthly summary");}
+        Current = Current! with { Monthly=monthly, Error=error };
         if (DateTimeOffset.UtcNow >= _nextOfficial || force)
         {
             _nextOfficial = DateTimeOffset.UtcNow.AddMinutes(10);
@@ -93,10 +91,10 @@ internal sealed class UsageStatisticsService : IDisposable
             catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
             {
                 // Do not log protocol bodies or credentials. Cached official buckets remain explicitly dated.
-                error = "官方更新失败（" + ex.GetType().Name + "）；保留上次成功数据";
+                error = CodexUi.T($"官方数据更新失败（{ex.GetType().Name}），显示上次结果", $"Official update failed ({ex.GetType().Name}), showing last result");
                 _nextOfficial = DateTimeOffset.UtcNow.AddMinutes(2);
             }
-            Current = new(_ledger.Entries, days, fetched, DateTimeOffset.UtcNow, error, _ledger.Errors, _ledger.LegacyFiles, _prices.Status, names, monthly);
+            Current = new(_ledger.Entries, days, fetched, DateTimeOffset.UtcNow, error, _ledger.Errors, _ledger.LegacyFiles, names, monthly);
         }
     }
     internal static Dictionary<DateOnly, long> ReadDays(JsonElement result)

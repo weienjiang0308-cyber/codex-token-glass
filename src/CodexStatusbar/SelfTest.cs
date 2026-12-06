@@ -1033,7 +1033,7 @@ internal static class SelfTest
         Check("missing live telemetry never falls back to the response average", OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with { Tps = null }).Contains("Ready"), true);
         Check("unavailable fields do not form dash placeholders",!OverlayPresentationBuilder.BuildCapsuleText(snapshot with{Tps=null,InputTokens=0,OutputTokens=0,TotalTokens=0}).Contains("--"),true);
         Check("streaming without a text sample reports waiting",OverlayPresentationBuilder.BuildCapsuleText(snapshot with{Tps=null,Streaming=true}).StartsWith("Working ·"),true);
-        Check("command state retains the last text rate alongside it",OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with{Activity="command",ToolRunning=true}).StartsWith("Command ·"),true);
+        Check("command state retains the last text rate alongside it",OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with{Activity="command",ToolRunning=true}).StartsWith("Running cmd ·"),true);
         Check("working state retains the last rate rather than the response average",OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with{Activity="working",TpsHeld=true}).StartsWith("Working · 3.5 tok/s · Tokens"),true);
         Check("working before first output does not invent a speed",OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with{Activity="working",Tps=null}).StartsWith("Working · Tokens"),true);
         Check("completed task keeps speed and shows Ready alongside it",OverlayPresentationBuilder.BuildCapsuleText(distinctSpeeds with{Activity="ready",TpsHeld=true}).StartsWith("Ready ·"),true);

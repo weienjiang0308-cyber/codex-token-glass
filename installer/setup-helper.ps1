@@ -19,6 +19,31 @@ $fullDir = [IO.Path]::GetFullPath($InstallDir)
 $exePath = Join-Path $fullDir 'CodexStatusbar.exe'
 $runRegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runValueName = 'CodexTokenGlass'
+# The program writes its own "Start with Windows" entry under this name.
+$appRunValueName = 'CodexStatusbar'
+
+function Remove-AppRunValue {
+    # Only an entry that launches this installation is ours to remove.
+    try {
+        $command = (Get-ItemProperty -Path $runRegPath -Name $appRunValueName -ErrorAction Stop).$appRunValueName
+    } catch {
+        return
+    }
+    if ($command -and $command.IndexOf($exePath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        Remove-ItemProperty -Path $runRegPath -Name $appRunValueName -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-AppStartupChoice([bool]$Enabled) {
+    # Record the choice in the program's own settings. Without this its first launch opts in to
+    # "Start with Windows" by itself, which undoes an unticked installer box.
+    if (-not (Test-Path -LiteralPath $exePath)) { return }
+    $flag = if ($Enabled) { '--install-startup' } else { '--uninstall-startup' }
+    try {
+        Start-Process -FilePath $exePath -ArgumentList $flag -WindowStyle Hidden -Wait -ErrorAction Stop | Out-Null
+    } catch {
+    }
+}
 
 function Stop-TargetProcess {
     $running = @(Get-Process -Name 'CodexStatusbar' -ErrorAction SilentlyContinue | Where-Object {
@@ -128,8 +153,11 @@ switch ($Action) {
         Ensure-DefaultPreferences
         if ($EnableAutoStart) {
             Register-AutoStartTask | Out-Null
+            Set-AppStartupChoice $true
         } else {
             Remove-AutoStartTask
+            Set-AppStartupChoice $false
+            Remove-AppRunValue
         }
         if (-not $SkipStart) {
             Start-Monitor
@@ -141,5 +169,6 @@ switch ($Action) {
     'Uninstall' {
         Stop-TargetProcess
         Remove-AutoStartTask
+        Remove-AppRunValue
     }
 }

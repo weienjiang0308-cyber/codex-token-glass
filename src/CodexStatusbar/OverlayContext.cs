@@ -189,7 +189,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         };
         _dockTracker.Start();
         _presentation = OverlayPresentationBuilder.CreateWaiting(
-            "正在寻找当前 Codex 会话…",
+            CodexUi.T("正在寻找会话", "Finding chat"),
             _settings.CollapsedPrimaryField,
             _settings.CollapsedSecondaryField,
             _settings.VisibleFields);
@@ -1450,12 +1450,9 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             _observedSessionVersion = _pendingSessionVersion;
             _observedThreadId = _pendingThreadId;
             _lastSnapshot = null;
-            var shortPendingId = string.IsNullOrWhiteSpace(_pendingThreadId)
-                ? "等待识别"
-                : OverlayPresentationBuilder.ShortThreadId(_pendingThreadId);
             _pinSessionMenuItem.Enabled = !string.IsNullOrWhiteSpace(_pendingThreadId);
             _presentation = OverlayPresentationBuilder.CreateWaiting(
-                $"等待会话 {shortPendingId} 的 token 数据…",
+                CodexUi.T("正在切换对话", "Switching chat"),
                 _settings.CollapsedPrimaryField,
                 _settings.CollapsedSecondaryField,
                 _settings.VisibleFields);
@@ -2382,7 +2379,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         }
         if (!CanCommitEditPosition)
         {
-            NotifySaveFailure("请先将状态条拖到 Codex 主窗口上。");
+            NotifySaveFailure(CodexUi.T("请先把状态条拖到 Codex 窗口上", "Drag the bar onto the Codex window first"));
             return;
         }
 
@@ -2398,7 +2395,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         if (!_settings.TrySave(_settingsPath))
         {
             ApplySnapshotToSettings(original);
-            NotifySaveFailure("无法保存设置，请检查设置文件权限后重试。");
+            NotifySaveFailure(CodexUi.T("设置保存失败，请检查文件权限", "Couldn't save settings. Check file permissions."));
             return;
         }
 
@@ -2436,7 +2433,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
             _trayIcon.ShowBalloonTip(
                 3000,
                 "Codex Token 状态条",
-                "无法保存重置后的设置。",
+                CodexUi.T("重置后的设置保存失败", "Couldn't save the reset settings"),
                 ToolTipIcon.Warning);
         }
 
@@ -2682,7 +2679,7 @@ internal sealed class OverlayContext : ApplicationContext, IFastPathTarget
         }
         var threadId = _lastSnapshot?.ThreadId ?? _pendingThreadId;
         var shortId = string.IsNullOrWhiteSpace(threadId)
-            ? "等待识别"
+            ? CodexUi.T("识别中", "Finding")
             : OverlayPresentationBuilder.ShortThreadId(threadId);
         _sessionMenuItem.Text = $"Chat: {_lastSnapshot?.Title ?? "Waiting"} · {shortId}";
     }

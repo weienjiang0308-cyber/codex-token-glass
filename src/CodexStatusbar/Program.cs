@@ -228,7 +228,6 @@ internal static class Program
             statistics.RefreshAsync(CancellationToken.None).GetAwaiter().GetResult();
             var state = statistics.Current!;
             Console.WriteLine(JsonSerializer.Serialize(new { Snapshot = state,
-                PriceCatalog = Codex.SpeedMetrics.ApiEquivalent.Prices,
                 ByThread = state.Entries.GroupBy(e => e.Thread).ToDictionary(g => g.Key, g => Codex.SpeedMetrics.UsageTotals.Sum(g)),
                 Days = Codex.SpeedMetrics.UsageMerge.Combine(state.OfficialDays, state.Entries, DateOnly.FromDateTime(DateTime.UtcNow)) }));
             return statistics.Current?.Error is null ? 0 : 1;
@@ -435,7 +434,8 @@ internal sealed record TokenSnapshot(
     long CacheKnownInputTokens = -1,
     string? ActiveModel = null,
     string? ActiveRoute = null,
-    int SegmentIndex = 0)
+    int SegmentIndex = 0,
+    bool SpeedMayReadHigh = false)
 {
     public long EffectiveCacheInputDenominator => CacheKnownInputTokens >= 0 ? CacheKnownInputTokens : InputTokens;
 
@@ -1490,7 +1490,8 @@ internal sealed class TokenLogMonitor : IDisposable
                 CacheKnownInputTokens = cacheKnownInput,
                 ActiveModel = activeModel,
                 ActiveRoute = activeRoute,
-                SegmentIndex = segmentIndex
+                SegmentIndex = segmentIndex,
+                SpeedMayReadHigh = speed.ThinkingUnverified && CodexEndpoint.UsesProxy(speed.CurrentRoute)
             };
         else
             _lastSnapshot = _lastSnapshot with

@@ -23,7 +23,8 @@ internal sealed record OverlayPresentation(
     string? ConversationTitle = null,
     string? TimingCoverage = null,
     string? LastResponseText = null,
-    string? TimingSourceText = null)
+    string? TimingSourceText = null,
+    bool SpeedMayReadHigh = false)
 {
     public IReadOnlyList<OverlayMetric> DetailRows
     {
@@ -164,7 +165,7 @@ internal static class OverlayPresentationBuilder
             CodexUi.T($"输出速度 · 官方输出 / 生成时长 · 已计时 {snapshot.TimedResponseCount}/{snapshot.CompletedResponseCount} 响应",
                 $"Throughput · output / generation time · {snapshot.TimedResponseCount}/{snapshot.CompletedResponseCount} timed responses"),
             snapshot.TpsHeld, snapshot.Title, $"{snapshot.TimedResponseCount}/{snapshot.CompletedResponseCount}",
-            lastResponseText, timingSourceText);
+            lastResponseText, timingSourceText, snapshot.SpeedMayReadHigh);
     }
 
     public static string FormatTokenCount(long value) => value switch
@@ -243,10 +244,10 @@ internal static class OverlayPresentationBuilder
         }
         var status = snapshot.Activity switch
         {
-            "command" => "Command", "searching" => "Searching", "tool" => "Using tools",
+            "command" => "Running cmd", "searching" => "Searching", "tool" => "Using tools",
             "thinking" => "Thinking", "opening" => "Opening", "connecting" => "Connecting",
             "ready" => "Ready", "generating" => "Output", "working" => "Working",
-            _ => snapshot.ToolRunning ? "Command" : snapshot.Streaming ? "Working" : "Ready"
+            _ => snapshot.ToolRunning ? "Running cmd" : snapshot.Streaming ? "Working" : "Ready"
         };
         parts.Insert(0, status);
         var full = string.Join(" · ", parts);
@@ -256,16 +257,20 @@ internal static class OverlayPresentationBuilder
 
         // Anti-squeeze tiers for narrow / half-screen Codex windows: progressively drop secondary
         // fields so the live speed stays readable without colliding with composer buttons.
+        var narrowStatus = status == "Running cmd" ? "Running" : status;
+        if (narrowStatus != status)
+            variants.Add(shortUnit.Replace("Running cmd", narrowStatus, StringComparison.Ordinal));
         var speedOnly = parts.FirstOrDefault(p => p.EndsWith(" tok/s", StringComparison.Ordinal));
         var tokenOnly = parts.FirstOrDefault(p => p.StartsWith("Tokens ", StringComparison.Ordinal))?.Replace("Tokens ", "");
         if (speedOnly is not null && tokenOnly is not null)
-            variants.Add($"{status} · {speedOnly} · {tokenOnly}");
+            variants.Add($"{narrowStatus} · {speedOnly} · {tokenOnly}");
         if (speedOnly is not null)
         {
             var shortSpeed = speedOnly.Replace(" tok/s", " t/s");
-            variants.Add($"{status} · {shortSpeed}");
+            variants.Add($"{narrowStatus} · {shortSpeed}");
             variants.Add(shortSpeed);
         }
+        variants.Add(narrowStatus);
         return variants.Distinct(StringComparer.Ordinal).ToArray();
 
     }

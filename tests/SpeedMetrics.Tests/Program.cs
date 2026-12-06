@@ -95,13 +95,8 @@ UsageEntry E(string id, long input, long cache, long output, string model = "gpt
     new(id, "thread", "turn", new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), model, input, cache, 0, output, output / 2);
 var total = UsageTotals.Sum(new[] { E("a", 1000, 900, 100) });
 Check(total.Total == 1100 && total.CachePercent == 90 && total.Reasoning == 50, "cached input and reasoning are subsets, never added to total again");
-Check(total.KnownApiUsd == .00129m, "API cost separates cached input from uncached input");
-Check(ApiEquivalent.Price(E("b", 272000, 0, 100)) == .545m, "272K boundary stays at standard short-context rate");
-Check(ApiEquivalent.Price(E("c", 272001, 0, 100)) == 1.089504m, "long-context surcharge applies to the entire qualifying request");
-Check(ApiEquivalent.Price(E("d", 100, 0, 100, "unknown")) is null, "unknown model is not assigned a guessed price");
-Check(ApiEquivalent.Price(E("e", 100, 0, 100) with { CacheWrite = 10 }) is null, "unknown cache-write TTL is not assigned a guessed price");
-var twoSmall = UsageTotals.Sum(new[] { E("s1", 200000, 0, 100), E("s2", 200000, 0, 100) });
-Check(twoSmall.KnownApiUsd == .802m, "cumulative task size does not trigger long-context surcharge");
+Check(UsageTotals.Sum(new[] { E("known", 100, 0, 100), E("other", 100, 0, 100, "any-other-model") }) is { Total: 400, Responses: 2 },
+    "usage is counted in tokens for every model alike");
 var yesterday = E("old", 50, 0, 10) with { At = new DateTimeOffset(2026, 10, 31, 23, 0, 0, TimeSpan.Zero) };
 var merged = UsageMerge.Combine(new Dictionary<DateOnly, long> { [date.AddDays(-1)] = 1000 }, new[] { yesterday, E("today", 100, 0, 10) }, date);
 Check(merged.Sum(d => d.Tokens) == 1110 && merged[0].Source == "官方", "official history replaces local history instead of doubling it");
@@ -170,24 +165,6 @@ Check(heldDisplay.Read(reading with { ThreadId = "chat-b", LastOutputAtMs = null
 heldDisplay.Read(reading, 1000);
 Check(heldDisplay.Read(reading with { LiveConnected = false }, 2000).Rate is null,
     "disconnect clears stale held telemetry");
-const string officialPricePage = "# Model\n| Metric | Price | Unit |\n| Input | $2 | 1M tokens |\n| Cached input | $0.1 | 1M tokens |\n| Output | $10 | 1M tokens |\n- Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request.\n";
-var parsedPrice=ModelPriceParser.Parse("gpt-new-model",officialPricePage,DateTimeOffset.UtcNow);
-var withCacheParagraph=ModelPriceParser.Parse("gpt-new-model","- Cached input tokens are priced at 5% of the uncached input token rate.\n"+officialPricePage,DateTimeOffset.UtcNow);
-Check(withCacheParagraph.LongThreshold==272000,"cache-discount prose is not mistaken for a long-context threshold");
-Check(parsedPrice.Input==2 && parsedPrice.Cached==.1m && parsedPrice.Output==10 && parsedPrice.LongThreshold==272000,
-    "official model page parses explicit per-million prices and threshold");
-Check(parsedPrice.LongCachedMultiplier==2 && parsedPrice.LongOutputMultiplier==1.5m,
-    "long-context cache and output multipliers come from official wording");
-var noCacheRule=ModelPriceParser.Parse("gpt-new-model",officialPricePage.Replace("input and cache rates","input"),DateTimeOffset.UtcNow);
-Check(ApiEquivalent.Price(E("c",300000,200000,100,"gpt-new-model"),new Dictionary<string,ModelPrice>{{"gpt-new-model",noCacheRule}}) is null,
-    "incomplete long-context cache rule remains unpriced");
-var modifiedPrice=ModelPriceParser.Parse("gpt-new-model",officialPricePage.Replace("$2 |","$3 |"),DateTimeOffset.UtcNow);
-Check(ApiEquivalent.Price(E("price-change",100000,0,0,"gpt-new-model"),new Dictionary<string,ModelPrice>{{"gpt-new-model",modifiedPrice}})==.3m,
-    "a newly published official rate changes the model's estimate");
-bool rejectsSchema=false;try{ModelPriceParser.Parse("gpt-new-model",officialPricePage.Replace("1M tokens","1K tokens"),DateTimeOffset.UtcNow);}catch(FormatException){rejectsSchema=true;}
-Check(rejectsSchema,"changed pricing units fail closed instead of creating a thousand-fold error");
-bool rejectsDuplicate=false;try{ModelPriceParser.Parse("gpt-new-model",officialPricePage+"| Input | $99 | 1M tokens |\n",DateTimeOffset.UtcNow);}catch(FormatException){rejectsDuplicate=true;}
-Check(rejectsDuplicate,"ambiguous multiple price tables are not guessed");
 Check(Math.Abs(ResponseSpeedAggregate.Average(new[]{reading with{TimedOutputTokens=100,TimedMilliseconds=1000},reading with{TimedOutputTokens=100,TimedMilliseconds=10000}})!.Value-200000d/11000)<1e-10,
     "multi-task mean divides combined timed output by combined duration, not a sum of speeds");
 Check(ResponseSpeedAggregate.Average(new[]{reading with{TimedMilliseconds=0}}) is null,"aggregate with no valid timing is unknown, not zero");
@@ -361,17 +338,17 @@ var firstDay=E("day-a",1000,500,100) with{Thread="a"};
 var nextDay=E("day-b",2000,1000,200) with{Thread="b",At=firstDay.At.AddDays(1)};
 var breakdownInput=new[]{firstDay,nextDay,firstDay};
 var byThread=UsageBreakdown.ByThread(breakdownInput);var byDayThread=UsageBreakdown.ByDayAndThread(breakdownInput);
-Check(byThread.Count==2&&byDayThread.Count==2,"cost leaderboard and daily conversation rows retain separate threads and dates");
+Check(byThread.Count==2&&byDayThread.Count==2,"conversation ranking and daily conversation rows retain separate threads and dates");
 Check(byThread.Sum(x=>x.Usage.Total)==UsageTotals.Sum(new[]{firstDay,nextDay}).Total,"breakdowns deduplicate response IDs rather than adding fork copies");
-Check(byDayThread.Sum(x=>x.Usage.KnownApiUsd)==UsageTotals.Sum(new[]{firstDay,nextDay}).KnownApiUsd,"daily conversation costs sum to the total API equivalent");
-Check(UsageBreakdown.ByThread(new[]{firstDay with{Model="unknown-new-model"}})[0].Usage.UnpricedResponses==1,"unknown model stays unpriced in the leaderboard");
+Check(byDayThread.Sum(x=>x.Usage.Total)==UsageTotals.Sum(new[]{firstDay,nextDay}).Total,"daily conversation tokens sum to the overall total");
+Check(byThread[0].Thread=="b"&&byThread[0].Usage.Total==2200,"conversations are ranked by tokens used, whatever the model");
 
 var monthly=MonthlyApiArchive.Update(Array.Empty<MonthlyApiValue>(),new[]{firstDay,nextDay},new DateOnly(2026,11,15));
 Check(monthly.Single().Month=="2026-11"&&!monthly.Single().Closed,"current UTC month is accumulated before close");
 var closed=MonthlyApiArchive.Update(monthly,new[]{firstDay,nextDay},new DateOnly(2026,12,1));
 Check(closed.Single().Closed,"previous month becomes a local closed summary");
 var frozen=MonthlyApiArchive.Update(closed,new[]{firstDay with{Input=999999}},new DateOnly(2026,12,2));
-Check(frozen.Single().KnownApiUsd==closed.Single().KnownApiUsd&&frozen.Single().Tokens==closed.Single().Tokens,"closed monthly summary is retained rather than rewritten by new prices or deleted history");
+Check(frozen.Single().Responses==closed.Single().Responses&&frozen.Single().Tokens==closed.Single().Tokens,"closed monthly summary is retained rather than rewritten by deleted history");
 var monthPath=Path.Combine(Path.GetTempPath(),"codex-month-test-"+Guid.NewGuid().ToString("N")+".json");
 try
 {
@@ -380,6 +357,27 @@ try
     Check(saved==File.ReadAllText(monthPath),"unchanged monthly data does not produce different archive content");
 }
 finally{if(File.Exists(monthPath))File.Delete(monthPath);}
+var healPath=Path.Combine(Path.GetTempPath(),"codex-month-heal-"+Guid.NewGuid().ToString("N")+".json");
+try
+{
+    var firstSave=MonthlyApiArchive.Save(healPath,new[]{firstDay},new DateOnly(2026,11,15));
+    MonthlyApiArchive.Save(healPath,new[]{firstDay,nextDay},new DateOnly(2026,11,15));
+    Check(File.Exists(healPath+".bak"),"a changed monthly save keeps the previous good copy");
+    File.WriteAllBytes(healPath,new byte[670]);
+    var healed=MonthlyApiArchive.Save(healPath,Array.Empty<UsageEntry>(),new DateOnly(2026,12,2));
+    Check(healed.Single().Month=="2026-11"&&healed.Single().Closed&&healed.Single().Tokens==firstSave.Single().Tokens,
+        "zero-filled monthly archive is set aside and history comes back from the last good copy");
+    Check(JsonSerializer.Deserialize<MonthlyApiValue[]>(File.ReadAllText(healPath))!.Length==1&&File.Exists(healPath+".unreadable"),
+        "healed monthly archive parses again and the unreadable file is kept for inspection");
+    File.WriteAllBytes(healPath,new byte[16]);File.Delete(healPath+".bak");
+    Check(MonthlyApiArchive.Save(healPath,new[]{firstDay,nextDay},new DateOnly(2026,11,15)).Single().Month=="2026-11",
+        "unreadable monthly archive with no backup is rebuilt from the logs instead of failing on every refresh");
+    File.WriteAllText(healPath,"[{\"Month\":\"2026-09\",\"Tokens\":1000000,\"KnownApiUsd\":12.5,\"Responses\":40,\"UnpricedResponses\":1,\"Closed\":true}]");
+    var carried=MonthlyApiArchive.Save(healPath,Array.Empty<UsageEntry>(),new DateOnly(2026,11,10));
+    Check(carried.Single() is {Month:"2026-09",Tokens:1000000,Responses:40,Closed:true}&&!File.ReadAllText(healPath).Contains("Usd"),
+        "an archive written with the old price fields keeps its token history and is saved without them");
+}
+finally{foreach(var suffix in new[]{"",".bak",".unreadable"})if(File.Exists(healPath+suffix))File.Delete(healPath+suffix);}
 
 // 2026-11-10 audit regressions.
 {
@@ -406,10 +404,13 @@ finally{if(File.Exists(monthPath))File.Delete(monthPath);}
     }
     finally{if(Directory.Exists(foreignHome))Directory.Delete(foreignHome,true);}
 
-    var archived=new[]{new MonthlyApiValue("2026-09",1_000_000,12.5m,40,1,true)};
+    var archived=new[]{new MonthlyApiValue("2026-09",1_000_000,40,true)};
     var remaining=new UsageEntry("left","t",null,new DateTimeOffset(2026,9,5,0,0,0,TimeSpan.Zero),"gpt-6.1-sol",10,0,0,5,0);
     Check(MonthlyApiArchive.Update(archived,new[]{remaining},new DateOnly(2026,11,10)).Single()==archived[0],
-        "a closed month with unpriced responses is not shrunk after its logs are deleted");
+        "a closed month is not shrunk after its logs are deleted");
+    var grown=Enumerable.Range(0,41).Select(i=>remaining with{Id="left-"+i}).ToArray();
+    Check(MonthlyApiArchive.Update(archived,grown,new DateOnly(2026,11,10)).Single() is {Responses:41,Closed:true},
+        "a closed month is still updated when the logs hold more of it than the archive");
 }
 
 // 2026-11-22 glass.33 speed engine refactor & gateway alignment regressions.
@@ -751,5 +752,166 @@ finally{if(File.Exists(monthPath))File.Delete(monthPath);}
             "absent codex-ipc falls back to ready after task_complete");
     }
     finally { if (File.Exists(fallbackPath)) File.Delete(fallbackPath); }
+}
+
+// 2026-12-06: held bursts on the log clock, and thinking that is counted but never shown.
+{
+    const long T0 = 1_800_000_000_000;
+    void Reply(ResponseSpeedAnalyzer a, long at, int output, string id, int reasoning = 0) =>
+        a.ObserveLine(Row("token_usage_record", new { response_id = id, turn_id = "turn-1", usage = new { output_tokens = output, reasoning_output_tokens = reasoning } }, at));
+    void ToolResult(ResponseSpeedAnalyzer a, long at) =>
+        a.ObserveLine(Row("response_item", new { type = "function_call_output", output = "ok" }, at));
+
+    var sliver = new ResponseSpeedAnalyzer();
+    Begin(sliver, "turn-1", T0);
+    Item(sliver, T0 + 28000, T0 + 29400, "AgentMessage");
+    Reply(sliver, T0 + 29500, 3000, "sliver-1");
+    Check(sliver.SessionTimedResponses == 0 && sliver.SessionBufferedBurstResponses == 1 && sliver.SessionPeakTps is null,
+        "log clock: 3000 tokens in 1.5s after a 28s silence is a held burst, not 2000 tok/s");
+
+    var moment = new ResponseSpeedAnalyzer();
+    Begin(moment, "turn-1", T0);
+    Item(moment, T0 + 3000, T0 + 3600, "AgentMessage");
+    Reply(moment, T0 + 3700, 100, "moment-1");
+    Check(moment.SessionTimedResponses == 0 && moment.SessionBufferedBurstResponses == 1,
+        "log clock: under a second of output after a wait four times longer tells no speed");
+
+    var steady = new ResponseSpeedAnalyzer();
+    Begin(steady, "turn-1", T0);
+    Item(steady, T0 + 900, T0 + 4000, "Reasoning");
+    Reply(steady, T0 + 6000, 300, "steady-1", reasoning: 200);
+    Check(steady.SessionTimedResponses == 1 && steady.TimedMilliseconds == 5100 && steady.SessionThinkingSeenResponses == 1,
+        "log clock: a reply timed from the start of its thinking is kept and marked as thinking seen");
+    ToolResult(steady, T0 + 20000);
+    Item(steady, T0 + 20500, T0 + 21900, "AgentMessage");
+    Reply(steady, T0 + 22000, 150, "steady-2");
+    Check(steady.SessionTimedResponses == 2 && steady.SessionBufferedBurstResponses == 0 && steady.TimedMilliseconds == 6600,
+        "log clock: tool time before the next request is not mistaken for a held reply");
+
+    var unseen = new ResponseSpeedAnalyzer();
+    Begin(unseen, "turn-1", T0);
+    for (var index = 0; index < 12; index++)
+    {
+        Item(unseen, T0 + index * 10000 + 1000, T0 + index * 10000 + 2900, "AgentMessage");
+        Reply(unseen, T0 + index * 10000 + 3000, 100, "unseen-" + index);
+    }
+    Check(unseen.SessionTimedResponses == 12 && unseen.ActiveThinkingSeenResponses == 0
+        && ResponseTimingRules.ThinkingUnverified(unseen.SessionCompletedResponses, unseen.ActiveThinkingSeenResponses, unseen.SessionReasoningOutputTokens),
+        "twelve replies with no sign of thinking and no thinking count are flagged as unverified");
+    Reply(unseen, T0 + 130000, 40, "unseen-tool-only");
+    Item(unseen, T0 + 140000, T0 + 141900, "Reasoning");
+    Reply(unseen, T0 + 142000, 100, "unseen-thought");
+    Check(unseen.SessionCompletedResponses == 14 && unseen.ActiveThinkingSeenResponses == 1,
+        "thinking is counted over every completed reply, timed or not, and only where it was seen");
+    Check(!ResponseTimingRules.ThinkingUnverified(11, 0, 0) && !ResponseTimingRules.ThinkingUnverified(12, 3, 0) && !ResponseTimingRules.ThinkingUnverified(12, 0, 5),
+        "too few replies, thinking seen in a quarter of them, or a reported thinking count all clear the flag");
+
+    var unseenPath = Path.Combine(Path.GetTempPath(), "codex-thinking-unseen-" + Guid.NewGuid().ToString("N") + ".jsonl");
+    try
+    {
+        var rows = new List<string> { Row("event_msg", new { type = "task_started", turn_id = "turn-1" }, T0) };
+        for (var index = 0; index < 12; index++)
+        {
+            rows.Add(Row("event_msg", new { type = "item_completed", item = new { type = "AgentMessage" }, started_at_ms = T0 + index * 10000 + 1000, completed_at_ms = T0 + index * 10000 + 2900 }, T0 + index * 10000 + 2900));
+            rows.Add(Row("token_usage_record", new { response_id = "file-" + index, turn_id = "turn-1", usage = new { output_tokens = 100, reasoning_output_tokens = 0 } }, T0 + index * 10000 + 3000));
+        }
+        File.WriteAllLines(unseenPath, rows);
+        using var unseenObserver = new SpeedObserver(enableLive: false);
+        var unseenReading = unseenObserver.Read("thread-unseen", unseenPath);
+        Check(unseenReading.TimedResponses == 12 && unseenReading.ThinkingSeenResponses == 0 && unseenReading.ThinkingUnverified,
+            "the unverified-thinking flag reaches the reading the status bar shows");
+    }
+    finally { if (File.Exists(unseenPath)) File.Delete(unseenPath); }
+}
+
+// 2026-12-06: the official service seals its thinking, so behind a gateway the clock starts where
+// Codex's own log saw the thinking item begin, not where the request went out.
+{
+    const long T0 = 1_800_000_000_000;
+    var officialDir = Path.Combine(Path.GetTempPath(), "codex-official-clock-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(officialDir);
+    try
+    {
+        string Rollout(string responseId, long thinkingStart, long thinkingEnd) =>
+            Row("event_msg", new { type = "task_started", turn_id = "turn-o" }, T0) + "\n"
+            + Row("event_msg", new { type = "item_completed", turn_id = "turn-o", item = new { type = "Reasoning" }, started_at_ms = thinkingStart, completed_at_ms = thinkingEnd }, thinkingEnd) + "\n"
+            + Row("event_msg", new { type = "item_completed", turn_id = "turn-o", item = new { type = "AgentMessage" }, started_at_ms = T0 + 3123, completed_at_ms = T0 + 3280 }, T0 + 3280) + "\n"
+            + Row("token_usage_record", new { response_id = responseId, turn_id = "turn-o", usage = new { output_tokens = 108, reasoning_output_tokens = 90 } }, T0 + 3294) + "\n";
+        SpeedReading ReadWith(string name, string provider, long thinkingStart, long thinkingEnd, long flow)
+        {
+            var rollout = Path.Combine(officialDir, name + ".jsonl");
+            var usage = Path.Combine(officialDir, name + "-usage.jsonl");
+            File.WriteAllText(rollout, Rollout("resp_" + name, thinkingStart, thinkingEnd));
+            File.WriteAllText(usage, JsonSerializer.Serialize(new { response_id = "resp_" + name, provider, ms = 3294, ttft_ms = 3123, first_reasoning_ms = 7, flow_ms = flow, @out = 108, status = 200 }) + "\n");
+            using var officialObserver = new SpeedObserver(enableLive: false, gatewayLookup: new MagpieGatewayTimingStore(usage));
+            return officialObserver.Read("thread-" + name, rollout);
+        }
+
+        var sealedThinking = ReadWith("official", "codex", T0 + 1342, T0 + 3100, 78);
+        Check(sealedThinking.TimedResponses == 1 && sealedThinking.TimedMilliseconds == 1952 && sealedThinking.BufferedBurstResponses == 0
+            && sealedThinking.GatewayMatchedResponses == 1 && sealedThinking.LastTtftMs == 1342,
+            "official reply behind a gateway is timed from the logged start of its sealed thinking (108 tokens / 1952 ms), not from the request going out");
+        var viaProxy = ReadWith("proxy", "devin", T0 + 1342, T0 + 3100, 78);
+        Check(viaProxy.TimedResponses == 0 && viaProxy.BufferedBurstResponses == 1,
+            "the same record from a non-official provider keeps the gateway's own clock and burst rules");
+        var dumped = ReadWith("dumped", "codex", T0 + 3100, T0 + 3100, 2500);
+        Check(dumped.TimedResponses == 1 && dumped.TimedMilliseconds == 3287,
+            "an official thinking item that arrived whole in an instant does not move the clock");
+    }
+    finally { Directory.Delete(officialDir, true); }
+}
+
+// 2026-12-06: with no thinking on the clock, a reply is credited only with what it visibly wrote.
+// What it wrote is counted here; how a model's own count relates to that is learned from its replies.
+{
+    const long T0 = 1_800_000_000_000;
+    const string Prose = "The status bar reads the session log, counts what each reply wrote, and divides by the time the reply took to write it. ";
+    var proseReply = string.Concat(Enumerable.Repeat(Prose, 6));
+    var counted = VisibleTextWindow.Count(proseReply);
+    var turn = 0;
+    void Write(ResponseSpeedAnalyzer a, long outputTokens, bool thinking = false, string written = "")
+    {
+        var at = T0 + 10000L * turn++;
+        if (turn == 1) Begin(a, "turn-1", at);
+        a.ObserveLine(Row("response_item", new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = written.Length > 0 ? written : proseReply } } }, at + 2900));
+        if (thinking) Item(a, at + 1000, at + 2000, "Reasoning");
+        Item(a, at + (thinking ? 2000 : 1000), at + 2900, "AgentMessage");
+        a.ObserveLine(Row("token_usage_record", new { response_id = "w-" + turn, turn_id = "turn-1", usage = new { output_tokens = outputTokens, reasoning_output_tokens = 0 } }, at + 3000));
+    }
+    Check(counted >= 100, "the sample reply is long enough to calibrate on");
+
+    var early = new ResponseSpeedAnalyzer(); turn = 0;
+    for (var index = 0; index < 5; index++) Write(early, counted + 11);
+    Write(early, counted + 11 + 600);
+    Check(early.CurrentSegment is { WrittenRatio: null, UnseenThinkingTokens: 0 } && early.CurrentSegment.TimedOutputTokens == 6 * (counted + 11) + 600,
+        "until a model's replies show how it counts, its reported tokens are left as they are");
+
+    var same = new ResponseSpeedAnalyzer(); turn = 0;
+    for (var index = 0; index < 12; index++) Write(same, counted + 11);
+    Check(same.CurrentSegment is { WrittenRatio: 1d, UnseenThinkingTokens: 0, TimedResponses: 12 },
+        "a model that counts as this program does is learned as one-to-one, and honest replies are untouched");
+    Write(same, counted + 11 + 600);
+    var corrected = same.CurrentSegment!;
+    Check(corrected.UnseenThinkingTokens == 600 && corrected.TimedOutputTokens == 13 * (counted + 11)
+        && corrected.LastResponseTps == 1000d * (counted + 11) / 2000 && corrected.PeakResponseTps == 1000d * (counted + 11) / 2000,
+        "600 tokens a reply reported but never wrote are left out of its speed, the average and the peak");
+    Write(same, counted + 11 + 30);
+    Check(same.CurrentSegment!.UnseenThinkingTokens == 600 && same.CurrentSegment.TimedOutputTokens == 14 * (counted + 11) + 30,
+        "a small difference from the count is ordinary variation and is not removed");
+    Write(same, counted + 11 + 5000, thinking: true);
+    Check(same.CurrentSegment!.UnseenThinkingTokens == 600 && same.CurrentSegment.TimedOutputTokens == 15 * (counted + 11) + 30 + 5000,
+        "a reply whose thinking the clock saw keeps every reported token: its window covers them");
+
+    var other = new ResponseSpeedAnalyzer(); turn = 0;
+    var theirs = (long)Math.Round(1.5 * counted) + 11;
+    for (var index = 0; index < 12; index++) Write(other, theirs);
+    Check(other.CurrentSegment is { UnseenThinkingTokens: 0 } unknown && unknown.WrittenRatio is double learned && Math.Abs(learned - 1.5) < 0.01,
+        "an unknown model that counts 1.5 tokens for each one counted here is learned from its own replies, with no list of models");
+    Write(other, theirs + 800);
+    Check(other.CurrentSegment!.UnseenThinkingTokens is >= 795 and <= 805 && Math.Abs(other.CurrentSegment.TimedOutputTokens - 13 * theirs) <= 5,
+        "that model's unseen thinking is then left out in its own units");
+    Write(other, 4000, written: "ok");
+    Check(Math.Abs(other.CurrentSegment!.TimedOutputTokens - (13 * theirs + 13)) <= 5,
+        "a two-letter answer that reported 4000 tokens is credited with the answer, not the thinking behind it");
 }
 Console.WriteLine($"RESULT {checks} checks passed");

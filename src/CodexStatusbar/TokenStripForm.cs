@@ -163,6 +163,8 @@ internal sealed class TokenStripForm : Form
     private double? _targetStripCachePct;
     private double? _displayStripCachePct;
     private bool _stripActivityLive;
+    private string? _activePhaseName;
+    private long _activePhaseStartedTick;
     private bool _glassPressed;
     private Point _glassGrasp;
     private int _capsuleVariantIndex;
@@ -478,7 +480,7 @@ internal sealed class TokenStripForm : Form
                 true,
                 true,
                 true,
-                "拖动调整位置",
+                CodexUi.T("拖动调整位置", "Drag to move"),
                 new IntRect(
                     content.Left,
                     content.Top,
@@ -567,11 +569,15 @@ internal sealed class TokenStripForm : Form
         double? nextTokens = null;
         double? nextCachePct = null;
         var live = false;
+        string? activePhase = null;
         if (!string.IsNullOrWhiteSpace(text))
         {
             var pieces = text.Split(" · ", StringSplitOptions.None);
-            if (pieces.Length > 0 && pieces[0] is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
+            if (pieces.Length > 0 && IsLiveStripStatus(pieces[0]))
+            {
                 live = true;
+                activePhase = NormalizePhaseKey(pieces[0]);
+            }
             foreach (var p in pieces)
             {
                 if ((p.EndsWith("tok/s", StringComparison.Ordinal) || p.EndsWith("t/s", StringComparison.Ordinal))
@@ -590,6 +596,19 @@ internal sealed class TokenStripForm : Form
             }
         }
         _stripActivityLive = live;
+        if (live && activePhase is not null)
+        {
+            if (!string.Equals(_activePhaseName, activePhase, StringComparison.Ordinal) || _activePhaseStartedTick == 0)
+            {
+                _activePhaseName = activePhase;
+                _activePhaseStartedTick = Stopwatch.GetTimestamp();
+            }
+        }
+        else
+        {
+            _activePhaseName = null;
+            _activePhaseStartedTick = 0;
+        }
         _targetStripTps = nextTps;
         if (nextTps is null) _displayStripTps = null;
         else if (_displayStripTps is null) _displayStripTps = nextTps;
@@ -1891,9 +1910,12 @@ internal sealed class TokenStripForm : Form
             var other => other
         };
         var source=shortSource is { Length: > 0 } text ? " · "+text : "";
+        var speedLabel=_presentation.SpeedMayReadHigh
+            ? CodexUi.T("平均速度 · 可能偏高","Average · may read high")
+            : CodexUi.T("平均速度","Average speed");
         var tiles=new[]
         {
-            (isSpeed?CodexUi.T("平均速度","Average speed"):primary.ExpandedLabel,isSpeed?Speed(primary.Value):primary.Value,isSpeed?"tok/s":""),
+            (isSpeed?speedLabel:primary.ExpandedLabel,isSpeed?Speed(primary.Value):primary.Value,isSpeed?"tok/s":""),
             (CodexUi.T("最近一次","Last response"),Speed(_presentation.LastResponseText),"tok/s"),
             (CodexUi.T("峰值","Peak"),Speed(peak),"tok/s"),
             (CodexUi.T("已计时","Timed")+source,timedValue,timedSuffix),
@@ -2184,14 +2206,29 @@ internal sealed class TokenStripForm : Form
             var scale = (float)(EmPixels(textFont, graphics) / 12d);
             var gap = 7f * scale;
             var pieces = text.Split(" · ", StringSplitOptions.None);
-            var widths = pieces.Select(p => StripPartWidth(graphics, p, textFont)).ToArray();
-            float x = bounds.Left + (bounds.Width - (float)widths.Sum() - gap * (pieces.Length - 1)) / 2f;
-            for (var i = 0; i < pieces.Length; i++)
+            var displayPieces = (string[])pieces.Clone();
+            if (displayPieces.Length > 0 && IsLiveStripStatus(displayPieces[0]))
             {
-                var part = pieces[i];
+                foreach (var suffix in FormatActivePhaseElapsedCandidates())
+                {
+                    var candidateStatus = displayPieces[0] + suffix;
+                    var candidateWidths = displayPieces.Select((p, idx) => StripPartWidth(graphics, idx == 0 ? candidateStatus : p, textFont)).ToArray();
+                    if (candidateWidths.Sum() + gap * (displayPieces.Length - 1) <= bounds.Width)
+                    {
+                        displayPieces[0] = candidateStatus;
+                        break;
+                    }
+                }
+            }
+            var widths = displayPieces.Select(p => StripPartWidth(graphics, p, textFont)).ToArray();
+            float x = bounds.Left + (bounds.Width - (float)widths.Sum() - gap * (pieces.Length - 1)) / 2f;
+            for (var i = 0; i < displayPieces.Length; i++)
+            {
+                var part = displayPieces[i];
+                var basePart = pieces[i];
                 var isSpeedPart = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal);
                 var isTokenPart = part.StartsWith("Tokens ", StringComparison.Ordinal);
-                var isStatusPart = i == 0 && IsStripStatusPart(part);
+                var isStatusPart = i == 0 && IsStripStatusPart(basePart);
                 var hasIcon = isSpeedPart || isTokenPart;
                 var inset = hasIcon ? 20f * scale : (isStatusPart ? 12f * scale : 0);
                 var isDark = _palette.Background.GetBrightness() < 0.5f;
@@ -2202,16 +2239,28 @@ internal sealed class TokenStripForm : Form
                 var phaseOffset = i * 0.14f;
                 if (isStatusPart)
                 {
-                    var isLiveStatus = part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools";
-                    var dotColor = isLiveStatus
-                        ? (isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255))
-                        : part == "Ready"
+                    var isLiveStatus = IsLiveStripStatus(basePart);
+                    var isCommandStatus = IsCommandStripStatus(basePart);
+                    var dotColor = isCommandStatus
+                        ? (isDark ? Color.FromArgb(255, 159, 10) : Color.FromArgb(255, 149, 0))
+                        : isLiveStatus
+                            ? (isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255))
+                            : basePart == "Ready"
                             ? (isDark ? Color.FromArgb(48, 209, 88) : Color.FromArgb(52, 199, 89))
                             : (isDark ? Color.FromArgb(142, 142, 147) : Color.FromArgb(152, 152, 157));
                     var dotSize = 6f * scale;
                     var dotY = bounds.Top + (bounds.Height - dotSize) / 2f;
                     var prevSmooth = graphics.SmoothingMode;
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    if (isLiveStatus)
+                    {
+                        var nowSec = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                        var pulse = (float)(0.5 - 0.5 * Math.Cos(nowSec * Math.PI * 1.4));
+                        var haloPad = (1.4f + 2.4f * pulse) * scale;
+                        var haloAlpha = (int)Math.Round(95 * (1.0 - 0.55 * pulse));
+                        using var haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, dotColor));
+                        graphics.FillEllipse(haloBrush, x - haloPad, dotY - haloPad, dotSize + haloPad * 2f, dotSize + haloPad * 2f);
+                    }
                     using (var dotBrush = new SolidBrush(dotColor))
                         graphics.FillEllipse(dotBrush, x, dotY, dotSize, dotSize);
                     graphics.SmoothingMode = prevSmooth;
@@ -2240,9 +2289,11 @@ internal sealed class TokenStripForm : Form
                     partColor = CacheHitColor(shownPct, isDark);
                     useShimmer = _stripActivityLive;
                 }
-                else if (i == 0 && _stripActivityLive && part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools")
+                else if (i == 0 && _stripActivityLive && IsLiveStripStatus(basePart))
                 {
-                    partColor = isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255);
+                    partColor = IsCommandStripStatus(basePart)
+                        ? (isDark ? Color.FromArgb(255, 159, 10) : Color.FromArgb(255, 149, 0))
+                        : (isDark ? Color.FromArgb(10, 132, 255) : Color.FromArgb(0, 122, 255));
                     useShimmer = true;
                 }
                 if (hasIcon)
@@ -2501,16 +2552,68 @@ internal sealed class TokenStripForm : Form
         double Width(string value) => Math.Ceiling(graphics.MeasureString(value, measured, new SizeF(8192, 512), format).Width) + (localized is null ? 0 : 1);
         var speed = part.EndsWith("tok/s", StringComparison.Ordinal) || part.EndsWith("t/s", StringComparison.Ordinal);
         var tokens = part.StartsWith("Tokens ", StringComparison.Ordinal);
-        var statusDot = IsStripStatusPart(part);
+        var isBareLive = IsLiveStripStatus(part);
+        var statusDot = IsStripStatusPart(part) || IsTimedLiveStripStatus(part);
         // Use actual content widths so each visible group has the same gap.
         // Reserving different hidden padding per field made short states look uneven.
         var extra = speed || tokens ? 20d : (statusDot ? 12d : 0d);
-        return Width(part) + extra * EmPixels(font, graphics) / 12d;
+        var measuredText = isBareLive ? part + " 59m59s" : part;
+        return Width(measuredText) + extra * EmPixels(font, graphics) / 12d;
     }
 
     private static bool IsStripStatusPart(string part) =>
-        part is "Working" or "Output" or "Thinking" or "Command" or "Searching" or "Using tools"
-            or "Ready" or "Waiting" or "Connecting";
+        IsLiveStripStatus(part) || part is "Ready" or "Waiting" or "Connecting" or "Opening";
+
+    private static bool IsLiveStripStatus(string part) =>
+        part is "Working" or "Output" or "Thinking" or "Command" or "Running cmd" or "Running" or "Searching" or "Using tools";
+
+    private static bool IsTimedLiveStripStatus(string part)
+    {
+        var space = part.LastIndexOf(' ');
+        return space > 0 && IsLiveStripStatus(part[..space]);
+    }
+
+    private static bool IsCommandStripStatus(string part) =>
+        part is "Command" or "Running cmd" or "Running";
+
+    private static string NormalizePhaseKey(string part) =>
+        IsCommandStripStatus(part) ? "Running cmd" : part;
+
+    private IEnumerable<string> FormatActivePhaseElapsedCandidates()
+    {
+        if (!_stripActivityLive || _activePhaseStartedTick == 0)
+            yield break;
+        var elapsedSec = Math.Max(0L, (Stopwatch.GetTimestamp() - _activePhaseStartedTick) / Stopwatch.Frequency);
+        if (elapsedSec < 1)
+            yield break;
+        if (elapsedSec < 60)
+        {
+            yield return $" {elapsedSec}s";
+            yield break;
+        }
+        if (elapsedSec < 3600)
+        {
+            yield return $" {elapsedSec / 60}m{elapsedSec % 60}s";
+            yield return $" {elapsedSec / 60}m";
+            yield break;
+        }
+        if (elapsedSec < 86400)
+        {
+            var hours = elapsedSec / 3600;
+            var mins = (elapsedSec % 3600) / 60;
+            var secs = elapsedSec % 60;
+            yield return $" {hours}h{mins}m{secs}s";
+            yield return $" {hours}h{mins}m";
+            yield return $" {hours}h";
+            yield break;
+        }
+        var days = elapsedSec / 86400;
+        var remHours = (elapsedSec % 86400) / 3600;
+        var remMins = (elapsedSec % 3600) / 60;
+        yield return $" {days}d{remHours}h{remMins}m";
+        yield return $" {days}d{remHours}h";
+        yield return $" {days}d";
+    }
 
     private static void DrawMetricIcon(Graphics graphics, bool database, float x, float y, float scale, Color color)
     {

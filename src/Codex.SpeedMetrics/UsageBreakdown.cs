@@ -27,9 +27,9 @@ public static class UsageBreakdown
     public static IReadOnlyList<ThreadApiUsage> ByThread(IEnumerable<UsageEntry> entries) => DeduplicateSafe(entries)
         .GroupBy(e=>e.Thread)
         .Select(g=>new ThreadApiUsage(g.Key,DateOnly.FromDateTime(g.Max(e=>e.At).UtcDateTime),UsageTotals.Sum(g)))
-        .OrderByDescending(x=>x.Usage.KnownApiUsd).ThenBy(x=>x.Thread,StringComparer.Ordinal).ToArray();
+        .OrderByDescending(x=>x.Usage.Total).ThenBy(x=>x.Thread,StringComparer.Ordinal).ToArray();
     public static IReadOnlyList<DailyThreadApiUsage> ByDayAndThread(IEnumerable<UsageEntry> entries) => DeduplicateSafe(entries)
         .GroupBy(e=>(DateOnly.FromDateTime(e.At.UtcDateTime),e.Thread))
         .Select(g=>new DailyThreadApiUsage(g.Key.Item1,g.Key.Thread,UsageTotals.Sum(g)))
-        .OrderByDescending(x=>x.Date).ThenByDescending(x=>x.Usage.KnownApiUsd).ToArray();
+        .OrderByDescending(x=>x.Date).ThenByDescending(x=>x.Usage.Total).ToArray();
 }

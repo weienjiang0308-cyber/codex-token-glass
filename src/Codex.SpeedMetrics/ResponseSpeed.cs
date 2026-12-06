@@ -14,11 +14,67 @@ public static class ResponseTimingRules
     public const long GatewayBurstMinTotalMs = 1500;
     public const double GatewayBurstMaxDecodeShare = 0.10d;
     public const long GatewayBurstHardShortMs = 80;
+    public const long HeldWindowMs = 1000;
+    public const long HeldWaitShare = 4;
+    public const int ThinkingCheckMinResponses = 12;
+    public const double ThinkingCheckMinShare = 0.25d;
+    public const long MinThinkingItemMs = 250;
+    public const int ItemOverheadTokens = 11;
+    public const int WrittenCountMinTokens = 40;
+    public const int WrittenRatioMinSamples = 12;
+    public const double WrittenRatioQuantile = 0.25d;
+    public const long UnseenSlackTokens = 40;
+    public const double UnseenSlackShare = 0.15d;
+    public const int WrittenTextMaxLength = 262_144;
+
+    /// <summary>
+    /// The tokens a reply visibly wrote, in its vendor's own units, when the clock saw no thinking.
+    /// <paramref name="countedTokens"/> is this program's count of the reply's text and tool calls and
+    /// <paramref name="ratio"/> how many vendor tokens that model reports per counted token when it
+    /// hides nothing. A reply reporting clearly more than it wrote thought out of sight, before the
+    /// window opened: that part was never written inside the window and is left out of the speed.
+    /// </summary>
+    public static long WrittenTokens(long outputTokens, long countedTokens, int items, double ratio)
+    {
+        var written = ratio * countedTokens + ItemOverheadTokens * items;
+        var unseen = outputTokens - written;
+        if (unseen <= Math.Max(UnseenSlackTokens, UnseenSlackShare * outputTokens)) return outputTokens;
+        return Math.Max(1, (long)Math.Round(written));
+    }
+
+    /// <summary>The provider name a local gateway logs for a reply the official service wrote.</summary>
+    public static bool IsOfficialProvider(string? provider) =>
+        provider is not null
+        && (provider.Equals("codex", StringComparison.OrdinalIgnoreCase)
+            || provider.Equals("openai", StringComparison.OrdinalIgnoreCase)
+            || provider.Equals("chatgpt", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsBufferedBurst(long outputTokens, long elapsedMs) =>
         elapsedMs <= 0
         || (outputTokens >= BufferedBurstMinTokens
             && (elapsedMs < BufferedBurstMaxDurationMs || 1000d * outputTokens / elapsedMs > BufferedBurstMaxTps));
+
+    /// <summary>
+    /// A reply held back and released in one burst: its writing window is a sliver of the request,
+    /// or under a second after a wait several times longer. The window then times the release,
+    /// not the writing, so it tells no speed.
+    /// </summary>
+    public static bool IsHeldBurst(long outputTokens, long windowMs, long waitMs)
+    {
+        if (outputTokens < BufferedBurstMinTokens || windowMs <= 0 || waitMs <= 0) return false;
+        var totalMs = waitMs + windowMs;
+        if (totalMs >= GatewayBurstMinTotalMs && windowMs < totalMs * GatewayBurstMaxDecodeShare) return true;
+        return windowMs < HeldWindowMs && waitMs > HeldWaitShare * windowMs;
+    }
+
+    /// <summary>
+    /// True when a segment's replies almost never showed when thinking began and never reported a
+    /// thinking count. Thinking tokens may then sit in the output count without their time.
+    /// </summary>
+    public static bool ThinkingUnverified(int completedResponses, int thinkingSeenResponses, long reasoningOutputTokens) =>
+        completedResponses >= ThinkingCheckMinResponses
+        && reasoningOutputTokens <= 0
+        && thinkingSeenResponses < completedResponses * ThinkingCheckMinShare;
 
     public static bool IsGatewayBufferedBurst(long outputTokens, long decodeMs, long totalMs)
     {
@@ -63,7 +119,10 @@ public sealed record ModelSegmentSummary(
     int GatewayMatchedResponses,
     int HiddenReasoningResponses,
     int BufferedBurstResponses,
-    int SourceConflictResponses)
+    int SourceConflictResponses,
+    int ThinkingSeenResponses = 0,
+    long UnseenThinkingTokens = 0,
+    double? WrittenRatio = null)
 {
     public long TotalTokens => InputTokens + OutputTokens;
     public string Key => $"seg:{Index}:{Route ?? "unknown"}:{ServedModel ?? Model}";
@@ -92,9 +151,14 @@ public sealed record SpeedReading(
     long SegmentTotalTokens = 0, long SegmentInputTokens = 0, long SegmentCachedInputTokens = 0,
     long SegmentCacheKnownInputTokens = 0, long SegmentOutputTokens = 0, long SegmentReasoningOutputTokens = 0,
     int SegmentCacheKnownResponses = 0, int SegmentCacheUnknownResponses = 0,
-    long SessionTotalTokens = 0, int SourceConflictCount = 0)
+    long SessionTotalTokens = 0, int SourceConflictCount = 0, int ThinkingSeenResponses = 0,
+    bool WrittenTokensLearned = false)
 {
     public string AverageCoverage => $"{TimedResponses}/{CompletedResponses}";
+    /// <summary>Thinking was neither seen nor counted, and the model's replies have not yet shown
+    /// how its token count relates to what it writes, so unseen thinking cannot be left out yet.</summary>
+    public bool ThinkingUnverified => TimedResponses > 0 && !WrittenTokensLearned
+        && ResponseTimingRules.ThinkingUnverified(CompletedResponses, ThinkingSeenResponses, SegmentReasoningOutputTokens);
     public double? SegmentCacheHitPercent => SegmentCacheKnownInputTokens > 0
         ? 100d * SegmentCachedInputTokens / SegmentCacheKnownInputTokens
         : null;
@@ -102,6 +166,10 @@ public sealed record SpeedReading(
 
 public sealed class ResponseSpeedAnalyzer
 {
+    /// <summary>A timed reply whose thinking the clock did not see: what its vendor reported, what
+    /// this program counted in its text and tool calls, and the window it was written over.</summary>
+    private readonly record struct WrittenSample(long OutputTokens, long CountedTokens, int Items, long Milliseconds);
+
     private sealed class SegmentAccumulator
     {
         public int Index { get; }
@@ -131,6 +199,15 @@ public sealed class ResponseSpeedAnalyzer
         public int TtftCount { get; set; }
         public double? LastTtftMs { get; set; }
         public int SourceConflictResponses { get; set; }
+        public int ThinkingSeenResponses { get; set; }
+        public double? PeakSeenTps { get; set; }
+        public WrittenSample? LastValidUnseen { get; set; }
+        private readonly List<double> _writtenRatios = new();
+        private readonly List<WrittenSample> _unseenTimed = new();
+        private (int Ratios, int Samples) _adjustedFor = (-1, -1);
+        private double? _writtenRatio;
+        private long _unseenTokens;
+        private double? _peakUnseenTps;
 
         public SegmentAccumulator(int index, string model, string? servedModel = null, string? route = null)
         {
@@ -150,17 +227,92 @@ public sealed class ResponseSpeedAnalyzer
             ? "rollout"
             : GatewayMatchedResponses >= CompletedResponses ? "gateway" : "hybrid";
 
+        public int WrittenRatioSamples => _writtenRatios.Count;
+        public int UnseenTimedSamples => _unseenTimed.Count;
+
+        public void NoteWrittenRatio(double ratio)
+        {
+            _writtenRatios.Add(ratio);
+            if (_writtenRatios.Count > 4096) _writtenRatios.RemoveRange(0, 2048);
+        }
+
+        public void NoteUnseenTimed(WrittenSample sample) => _unseenTimed.Add(sample);
+        public void RemoveLastWrittenRatio()
+        {
+            if (_writtenRatios.Count > 0) _writtenRatios.RemoveAt(_writtenRatios.Count - 1);
+            _adjustedFor = (-1, -1);
+        }
+        public void RemoveLastUnseenTimed()
+        {
+            if (_unseenTimed.Count > 0) _unseenTimed.RemoveAt(_unseenTimed.Count - 1);
+            _adjustedFor = (-1, -1);
+        }
+
+        /// <summary>Vendor tokens this model reports per token counted here when it hides nothing:
+        /// the lean end of its own replies. Null until enough of them have been seen.</summary>
+        public double? WrittenRatio { get { Adjust(); return _writtenRatio; } }
+        public long UnseenTokens { get { Adjust(); return _unseenTokens; } }
+        public long AdjustedTimedTokens => Math.Max(0, TimedTokens - UnseenTokens);
+        public double? AdjustedAverageTps => TimedMilliseconds > 0 ? 1000d * AdjustedTimedTokens / TimedMilliseconds : null;
+        public long AdjustedLastTokens => LastValidUnseen is { } last ? Written(last) : LastValidTokens;
+        public double? AdjustedLastTps => LastValidMilliseconds > 0 ? 1000d * AdjustedLastTokens / LastValidMilliseconds : null;
+        public double? AdjustedPeakTps
+        {
+            get
+            {
+                Adjust();
+                if (PeakSeenTps is null) return _peakUnseenTps;
+                return _peakUnseenTps is null ? PeakSeenTps : Math.Max(PeakSeenTps.Value, _peakUnseenTps.Value);
+            }
+        }
+
+        private long Written(WrittenSample sample)
+        {
+            Adjust();
+            return _writtenRatio is double ratio
+                ? ResponseTimingRules.WrittenTokens(sample.OutputTokens, sample.CountedTokens, sample.Items, ratio)
+                : sample.OutputTokens;
+        }
+
+        private void Adjust()
+        {
+            if (_adjustedFor == (_writtenRatios.Count, _unseenTimed.Count)) return;
+            _adjustedFor = (_writtenRatios.Count, _unseenTimed.Count);
+            _writtenRatio = null;
+            if (_writtenRatios.Count >= ResponseTimingRules.WrittenRatioMinSamples)
+            {
+                var sorted = _writtenRatios.ToArray();
+                Array.Sort(sorted);
+                _writtenRatio = sorted[(int)(ResponseTimingRules.WrittenRatioQuantile * (sorted.Length - 1))];
+            }
+            _unseenTokens = 0;
+            _peakUnseenTps = null;
+            foreach (var sample in _unseenTimed)
+            {
+                var written = _writtenRatio is double ratio
+                    ? ResponseTimingRules.WrittenTokens(sample.OutputTokens, sample.CountedTokens, sample.Items, ratio)
+                    : sample.OutputTokens;
+                _unseenTokens += sample.OutputTokens - written;
+                if (sample.Milliseconds >= ResponseTimingRules.MinPeakDurationMs)
+                {
+                    var rate = 1000d * written / sample.Milliseconds;
+                    _peakUnseenTps = Math.Max(_peakUnseenTps ?? 0, rate);
+                }
+            }
+        }
+
         public ModelSegmentSummary ToSummary() => new(
             Index, Model, ServedModel, Route,
             InputTokens, CachedInputTokens, CacheKnownInputTokens, OutputTokens, ReasoningOutputTokens,
             CacheKnownResponses, CacheUnknownResponses,
-            CompletedResponses, TimedResponses, TimedTokens, TimedMilliseconds,
-            LastValidTps, PeakTps,
-            GatewayMatchedResponses, HiddenReasoningResponses, BufferedBurstResponses, SourceConflictResponses);
+            CompletedResponses, TimedResponses, AdjustedTimedTokens, TimedMilliseconds,
+            AdjustedLastTps, AdjustedPeakTps,
+            GatewayMatchedResponses, HiddenReasoningResponses, BufferedBurstResponses, SourceConflictResponses,
+            ThinkingSeenResponses, UnseenTokens, WrittenRatio);
     }
 
     private readonly record struct SeenResponseCounts(long Input, long Cached, bool CacheKnown, long Output, long Reasoning);
-    private readonly record struct PendingLegacySnapshot(SegmentAccumulator Segment, long At, long Input, long Cached, bool CacheKnown, long Output, long Reasoning, bool WasTimed, long TimedMs);
+    private readonly record struct PendingLegacySnapshot(SegmentAccumulator Segment, long At, long Input, long Cached, bool CacheKnown, long Output, long Reasoning, bool WasTimed, long TimedMs, bool ThinkingSeen = false, bool AddedWrittenRatio = false, bool AddedUnseenTimed = false);
 
     private readonly Dictionary<string, SeenResponseCounts> _responses = new(StringComparer.Ordinal);
     private readonly HashSet<string> _earlierTurns = new(StringComparer.Ordinal);
@@ -168,12 +320,17 @@ public sealed class ResponseSpeedAnalyzer
     private readonly Dictionary<string, SegmentAccumulator> _turnSegments = new(StringComparer.Ordinal);
     private readonly List<SegmentAccumulator> _segments = new();
     private readonly Queue<string> _unmatchedResponseIds = new();
+    private readonly List<long> _activityBeforeResponse = new();
     private readonly IGatewayTimingLookup? _gatewayLookup;
     private SegmentAccumulator? _currentSegment;
     private string? _currentContextModel;
     private bool _hasUnboundTurnContext;
     private long? _firstOutput;
     private bool _sawReasoningItem;
+    private long _reasoningItemMs;
+    private long _writtenTokens;
+    private int _writtenItems;
+    private bool _writtenUncountable;
     private long _responseBoundary;
     private long _timedTokens, _timedMs;
     private int _timedResponses, _responsesInTurn;
@@ -202,6 +359,9 @@ public sealed class ResponseSpeedAnalyzer
     public int SessionGatewayMatchedResponses { get; private set; }
     public int SessionHiddenReasoningResponses { get; private set; }
     public int SessionBufferedBurstResponses { get; private set; }
+    public int SessionThinkingSeenResponses { get; private set; }
+    public int ActiveThinkingSeenResponses => _currentSegment?.ThinkingSeenResponses ?? SessionThinkingSeenResponses;
+    public bool ActiveWrittenTokensLearned => _currentSegment?.WrittenRatio is not null;
     public long SessionEndToEndTokens { get; private set; }
     public long SessionEndToEndMilliseconds { get; private set; }
     public long SessionTtftMilliseconds { get; private set; }
@@ -254,6 +414,8 @@ public sealed class ResponseSpeedAnalyzer
         Streaming = true;
         _firstOutput = null;
         _sawReasoningItem = false;
+        _reasoningItemMs = 0;
+        ResetWritten();
         _responseBoundary = at;
         _timedTokens = _timedMs = 0;
         _allOutputTokens = 0;
@@ -261,6 +423,11 @@ public sealed class ResponseSpeedAnalyzer
         LastTokens = LastMilliseconds = 0;
         PeakTps = null;
         PartialHistory = !completeStart;
+        if (completeStart)
+        {
+            _activityBeforeResponse.Clear();
+            if (at > 0) _activityBeforeResponse.Add(at);
+        }
     }
 
     public void ObserveLine(string line)
@@ -281,6 +448,16 @@ public sealed class ResponseSpeedAnalyzer
         var at = Timestamp(record);
         var recordType = Text(record, "type");
         var eventType = Text(p, "type");
+        if (at > 0 && !IsResponseRecord(recordType, eventType, p))
+        {
+            _activityBeforeResponse.Add(at);
+            if (_activityBeforeResponse.Count > 256) _activityBeforeResponse.RemoveRange(0, 128);
+        }
+        if (recordType == "response_item")
+        {
+            ObserveResponseItem(p, eventType);
+            return;
+        }
         if (recordType == "turn_context")
         {
             ObserveTurnContext(p);
@@ -296,6 +473,8 @@ public sealed class ResponseSpeedAnalyzer
             Streaming = false;
             _firstOutput = null;
             _sawReasoningItem = false;
+            _reasoningItemMs = 0;
+            ResetWritten();
             return;
         }
         if (recordType == "event_msg" && eventType == "task_complete")
@@ -316,7 +495,11 @@ public sealed class ResponseSpeedAnalyzer
             if (start > 0 && stop >= start && start >= _responseBoundary)
             {
                 _firstOutput = _firstOutput is null ? start : Math.Min(_firstOutput.Value, start);
-                if (kind is "Reasoning" or "reasoning") _sawReasoningItem = true;
+                if (kind is "Reasoning" or "reasoning")
+                {
+                    _sawReasoningItem = true;
+                    _reasoningItemMs = Math.Max(_reasoningItemMs, stop - start);
+                }
             }
             return;
         }
@@ -457,11 +640,16 @@ public sealed class ResponseSpeedAnalyzer
                         RecordUsageTokens(seg, deltaInput, deltaCached, cacheKnown, deltaOutput, deltaReasoning, false);
                         var beforeTimed = seg.TimedResponses;
                         var beforeMs = seg.TimedMilliseconds;
+                        var beforeThinkingSeen = seg.ThinkingSeenResponses;
+                        var beforeRatios = seg.WrittenRatioSamples;
+                        var beforeUnseen = seg.UnseenTimedSamples;
                         var lastOut = hasLast ? NonnegativeNumber(last, "output_tokens") : null;
                         var lastReas = hasLast ? NonnegativeNumber(last, "reasoning_output_tokens") : null;
                         CompleteResponse(seg, lastOut ?? deltaOutput, lastReas ?? deltaReasoning, null, null, at);
                         var wasTimed = seg.TimedResponses > beforeTimed;
-                        _lastLegacySample = new PendingLegacySnapshot(seg, at, deltaInput, deltaCached, cacheKnown, deltaOutput, deltaReasoning, wasTimed, wasTimed ? seg.TimedMilliseconds - beforeMs : 0);
+                        _lastLegacySample = new PendingLegacySnapshot(seg, at, deltaInput, deltaCached, cacheKnown, deltaOutput, deltaReasoning, wasTimed, wasTimed ? seg.TimedMilliseconds - beforeMs : 0,
+                            seg.ThinkingSeenResponses > beforeThinkingSeen,
+                            seg.WrittenRatioSamples > beforeRatios, seg.UnseenTimedSamples > beforeUnseen);
                     }
                 }
                 _priorLegacyInput = totalInput;
@@ -713,6 +901,13 @@ public sealed class ResponseSpeedAnalyzer
             _timedMs = Math.Max(0, _timedMs - sample.TimedMs);
             _timedResponses = Math.Max(0, _timedResponses - 1);
         }
+        if (sample.ThinkingSeen)
+        {
+            SessionThinkingSeenResponses = Math.Max(0, SessionThinkingSeenResponses - 1);
+            seg.ThinkingSeenResponses = Math.Max(0, seg.ThinkingSeenResponses - 1);
+        }
+        if (sample.AddedWrittenRatio) seg.RemoveLastWrittenRatio();
+        if (sample.AddedUnseenTimed) seg.RemoveLastUnseenTimed();
     }
 
     private static bool TryReadInputAndCache(JsonElement usage, out long fullInput, out long cached, out bool cacheKnown, out bool valid)
@@ -791,6 +986,25 @@ public sealed class ResponseSpeedAnalyzer
             _allOutputTokens += outputTokens;
             LastTokens = outputTokens;
             LastMilliseconds = 0;
+            var thinkingSeen = _sawReasoningItem || reportedReasoningTokens is > 0
+                || gatewayOpt is { FirstReasoningMs: > 0 } || gatewayOpt is { ReasoningTokens: > 0 };
+            if (thinkingSeen)
+            {
+                SessionThinkingSeenResponses++;
+                segment.ThinkingSeenResponses++;
+            }
+            // With no thinking on the clock, the window holds only what the reply visibly wrote, so
+            // that is all it may be credited with. What was written is counted here; how the model's
+            // own count relates to that is learned from its replies, whatever the model is.
+            WrittenSample? unseen = !thinkingSeen && _writtenItems > 0 && _writtenTokens > 0 && !_writtenUncountable
+                ? new WrittenSample(outputTokens, _writtenTokens, _writtenItems, 0)
+                : null;
+            if (unseen is { } counted && counted.CountedTokens >= ResponseTimingRules.WrittenCountMinTokens
+                && outputTokens > ResponseTimingRules.ItemOverheadTokens * counted.Items)
+            {
+                segment.NoteWrittenRatio(
+                    (outputTokens - ResponseTimingRules.ItemOverheadTokens * counted.Items) / (double)counted.CountedTokens);
+            }
 
             var matchedGateway = false;
             var resolvedByGateway = false;
@@ -806,7 +1020,17 @@ public sealed class ResponseSpeedAnalyzer
                 segment.EndToEndTokens += outputTokens;
                 segment.EndToEndMilliseconds += gateway.TotalMs;
 
-                var effectiveTtft = ResolveGatewayTtft(gateway);
+                // The official service seals its thinking, so the wire never shows it being written
+                // and the gateway can only date it from the request going out, which counts the
+                // network and queue wait as writing time. Codex's own log does record the moment the
+                // service announced the thinking item, and that item's length tracks the thinking it
+                // holds, so there the log is the clock: the same one a user with no gateway gets.
+                var officialThinkingLogged = ResponseTimingRules.IsOfficialProvider(gateway.Provider)
+                    && _sawReasoningItem && _reasoningItemMs >= ResponseTimingRules.MinThinkingItemMs
+                    && _firstOutput is long logged && at > logged;
+                var effectiveTtft = officialThinkingLogged
+                    ? Math.Max(1, gateway.TotalMs - (at - _firstOutput!.Value))
+                    : ResolveGatewayTtft(gateway);
                 if (effectiveTtft > 0)
                 {
                     LastTtftMs = effectiveTtft;
@@ -818,7 +1042,11 @@ public sealed class ResponseSpeedAnalyzer
                 }
 
                 var effectiveReasoning = gateway.ReasoningTokens ?? reportedReasoningTokens ?? 0;
-                if (effectiveReasoning > 0 && !(gateway.FirstReasoningMs is > 0) && !_sawReasoningItem)
+                if (officialThinkingLogged)
+                {
+                    // Timed below, from the logged start of thinking.
+                }
+                else if (effectiveReasoning > 0 && !(gateway.FirstReasoningMs is > 0) && !_sawReasoningItem)
                 {
                     SessionHiddenReasoningResponses++;
                     segment.HiddenReasoningResponses++;
@@ -835,7 +1063,7 @@ public sealed class ResponseSpeedAnalyzer
                     }
                     else
                     {
-                        RecordTimedSample(segment, outputTokens, decodeMs);
+                        RecordTimedSample(segment, outputTokens, decodeMs, unseen);
                     }
                     resolvedByGateway = true;
                 }
@@ -860,15 +1088,49 @@ public sealed class ResponseSpeedAnalyzer
                     SessionBufferedBurstResponses++;
                     segment.BufferedBurstResponses++;
                 }
+                else if (RequestStartBefore(start) is long requestStart
+                    && ResponseTimingRules.IsHeldBurst(outputTokens, elapsed, start - requestStart))
+                {
+                    SessionBufferedBurstResponses++;
+                    segment.BufferedBurstResponses++;
+                }
                 else
                 {
-                    RecordTimedSample(segment, outputTokens, elapsed);
+                    RecordTimedSample(segment, outputTokens, elapsed, unseen);
                 }
             }
         }
         _firstOutput = null;
         _sawReasoningItem = false;
+        _reasoningItemMs = 0;
+        ResetWritten();
         _responseBoundary = Math.Max(_responseBoundary, at);
+        _activityBeforeResponse.Clear();
+        if (at > 0) _activityBeforeResponse.Add(at);
+    }
+
+    private static bool IsResponseRecord(string? recordType, string? eventType, JsonElement payload)
+    {
+        if (recordType == "token_usage_record") return true;
+        if (recordType != "event_msg") return false;
+        if (eventType == "task_started") return true;
+        if (eventType != "item_completed" || !payload.TryGetProperty("item", out var item)) return false;
+        return Text(item, "type") is "Reasoning" or "AgentMessage" or "reasoning" or "agentMessage";
+    }
+
+    /// <summary>
+    /// The latest moment before <paramref name="firstOutput"/> at which this reply cannot have been
+    /// writing yet: the previous reply's end, the turn's start, or any later logged activity such as
+    /// a tool result. Null when the log holds no such moment.
+    /// </summary>
+    private long? RequestStartBefore(long firstOutput)
+    {
+        long latest = _responseBoundary > 0 && _responseBoundary <= firstOutput ? _responseBoundary : 0;
+        foreach (var moment in _activityBeforeResponse)
+        {
+            if (moment <= firstOutput && moment > latest) latest = moment;
+        }
+        return latest > 0 ? latest : null;
     }
 
     private static long ResolveGatewayTtft(GatewayResponseTiming gateway)
@@ -880,7 +1142,69 @@ public sealed class ResponseSpeedAnalyzer
         return 0;
     }
 
-    private void RecordTimedSample(SegmentAccumulator segment, long outputTokens, long elapsedMs)
+    private void ResetWritten()
+    {
+        _writtenTokens = 0;
+        _writtenItems = 0;
+        _writtenUncountable = false;
+    }
+
+    /// <summary>Counts what the reply being written puts on the page: its text and its tool calls.
+    /// Anything it emits that cannot be counted marks the reply as one to leave as reported.</summary>
+    private void ObserveResponseItem(JsonElement payload, string? type)
+    {
+        if (!VisibleTextWindow.CanCount) return;
+        switch (type)
+        {
+            case "message":
+                if (Text(payload, "role") != "assistant") return;
+                if (payload.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var part in content.EnumerateArray()) CountWritten(Text(part, "text"));
+                }
+                _writtenItems++;
+                return;
+            case "function_call":
+                CountWritten(Text(payload, "arguments"));
+                CountWritten(Text(payload, "name"));
+                _writtenItems++;
+                return;
+            case "custom_tool_call":
+                CountWritten(Text(payload, "input"));
+                CountWritten(Text(payload, "name"));
+                _writtenItems++;
+                return;
+            case "tool_search_call":
+                if (payload.TryGetProperty("arguments", out var arguments))
+                {
+                    CountWritten(arguments.ValueKind == JsonValueKind.String ? arguments.GetString() : arguments.GetRawText());
+                }
+                _writtenItems++;
+                return;
+            case "reasoning":
+            case "function_call_output":
+            case "custom_tool_call_output":
+            case "tool_search_output":
+                return;
+            default:
+                _writtenUncountable = true;
+                return;
+        }
+    }
+
+    private void CountWritten(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (text.Length > ResponseTimingRules.WrittenTextMaxLength)
+        {
+            _writtenUncountable = true;
+            return;
+        }
+        try { _writtenTokens += VisibleTextWindow.Count(text); }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException) { _writtenUncountable = true; }
+    }
+
+    private void RecordTimedSample(SegmentAccumulator segment, long outputTokens, long elapsedMs, WrittenSample? unseen)
     {
         _timedTokens += outputTokens;
         _timedMs += elapsedMs;
@@ -896,12 +1220,15 @@ public sealed class ResponseSpeedAnalyzer
         LastValidMilliseconds = elapsedMs;
         segment.LastValidTokens = outputTokens;
         segment.LastValidMilliseconds = elapsedMs;
+        segment.LastValidUnseen = unseen is { } sample ? sample with { Milliseconds = elapsedMs } : null;
+        if (segment.LastValidUnseen is { } timedUnseen) segment.NoteUnseenTimed(timedUnseen);
         if (elapsedMs >= ResponseTimingRules.MinPeakDurationMs)
         {
             var sampleTps = 1000d * outputTokens / elapsedMs;
             PeakTps = Math.Max(PeakTps ?? 0, sampleTps);
             SessionPeakTps = Math.Max(SessionPeakTps ?? 0, sampleTps);
             segment.PeakTps = Math.Max(segment.PeakTps ?? 0, sampleTps);
+            if (unseen is null) segment.PeakSeenTps = Math.Max(segment.PeakSeenTps ?? 0, sampleTps);
         }
     }
 
@@ -927,8 +1254,8 @@ public sealed class ResponseSpeedAnalyzer
 
         var pending = seg.CompletedResponses == 0 && (_segments.Count > 1 || !string.Equals(seg.Model, "unknown", StringComparison.OrdinalIgnoreCase));
         return (seg.Key, seg.Index, seg.ServedModel ?? seg.Model, seg.Route, pending, true,
-            seg.TimedTokens, seg.TimedMilliseconds, seg.TimedResponses, seg.CompletedResponses,
-            seg.LastValidTps, seg.LastValidTokens, seg.LastValidMilliseconds, seg.PeakTps,
+            seg.AdjustedTimedTokens, seg.TimedMilliseconds, seg.TimedResponses, seg.CompletedResponses,
+            seg.AdjustedLastTps, seg.AdjustedLastTokens, seg.LastValidMilliseconds, seg.AdjustedPeakTps,
             seg.GatewayMatchedResponses, seg.HiddenReasoningResponses, seg.BufferedBurstResponses,
             seg.AverageTtftMs, seg.LastTtftMs, seg.EndToEndTps, seg.TimingSource,
             seg.TotalTokens, seg.InputTokens, seg.CachedInputTokens, seg.CacheKnownInputTokens,
@@ -961,7 +1288,7 @@ internal sealed class IncrementalSpeedFile
         long SegmentTotalTokens, long SegmentInputTokens, long SegmentCachedInputTokens,
         long SegmentCacheKnownInputTokens, long SegmentOutputTokens, long SegmentReasoningOutputTokens,
         int SegmentCacheKnownResponses, int SegmentCacheUnknownResponses,
-        long SessionTotalTokens, int SourceConflictCount);
+        long SessionTotalTokens, int SourceConflictCount, int ThinkingSeen = 0, bool WrittenLearned = false);
     private readonly IGatewayTimingLookup? _gatewayLookup;
     private Snapshot? _snapshot;
     private int _reading;
@@ -1007,7 +1334,8 @@ internal sealed class IncrementalSpeedFile
             seg.SegmentKey, seg.SegmentIndex, seg.Model, seg.Route,
             seg.Pending, seg.HasSegmentUsage,
             seg.SegTotal, seg.SegInput, seg.SegCached, seg.SegCacheKnownInput, seg.SegOutput, seg.SegReasoning,
-            seg.SegCacheKnownResp, seg.SegCacheUnknownResp, seg.SessTotal, seg.Conflicts);
+            seg.SegCacheKnownResp, seg.SegCacheUnknownResp, seg.SessTotal, seg.Conflicts,
+            a.ActiveThinkingSeenResponses, a.ActiveWrittenTokensLearned);
     }
 
     public void ReadNew()
@@ -1151,7 +1479,9 @@ public sealed class SpeedObserver : IDisposable
             a?.SegmentCacheKnownResponses ?? 0,
             a?.SegmentCacheUnknownResponses ?? 0,
             a?.SessionTotalTokens ?? 0,
-            a?.SourceConflictCount ?? 0);
+            a?.SourceConflictCount ?? 0,
+            a?.ThinkingSeen ?? 0,
+            a?.WrittenLearned ?? false);
     }
     public SpeedReading ReadLive(string threadId)
     {
