@@ -223,9 +223,10 @@ internal static class SelfTest
                     && expanded.WindowBounds.Y + expanded.CapsuleBounds.Y == collapsed.WindowBounds.Y, true);
                 Check(label + ": panel stays within monitor bounds",
                     panel.Left >= area.Left && panel.Right <= area.Right && panel.Top >= area.Top && panel.Bottom <= area.Bottom, true);
-                Check(label + ": panel centres or stops at the nearest screen edge",
-                    edge == "left" ? panel.Left == area.Left : edge == "right" ? panel.Right == area.Right
-                    : Math.Abs(panel.Left + panel.Right - collapsed.WindowBounds.Left - collapsed.WindowBounds.Right) <= 1, true);
+                // With no chat box to centre on, the panel centres in the Codex window wherever the
+                // strip sits, so opening it from a corner does not push it against the screen edge.
+                Check(label + ": panel centres in the Codex window, not on the strip",
+                    Math.Abs(panel.Left + panel.Right - area.Left - area.Right) <= 1, true);
             }
         }
     }
@@ -555,11 +556,12 @@ internal static class SelfTest
             context.RowCenterY);
         var dockedExpanded = OverlayLayoutCalculator.Calculate(new OverlayLayoutRequest(
             host, AnchorMode.TitleBarTopRight, true, 3, false, null, 100, size, context, 10d));
-        Check("docked panel is centred above its status strip",
+        var dockedPanelLeft = dockedExpanded.WindowBounds.X + dockedExpanded.PanelBounds.X;
+        Check("docked panel opens above the strip, centred over the chat box",
             dockedExpanded.State == OverlayVisualState.Expanded
             && dockedExpanded.ExpansionDirection == ExpansionDirection.Up
-            && Math.Abs(2 * dockedExpanded.PanelBounds.X + dockedExpanded.PanelBounds.Width
-                - 2 * dockedExpanded.CapsuleBounds.X - dockedExpanded.CapsuleBounds.Width) <= 1, true);
+            && Math.Abs(2 * dockedPanelLeft + dockedExpanded.PanelBounds.Width
+                - context.ComposerRect.Left - context.ComposerRect.Right) <= 1, true);
 
         // A gap wider than the strip allows is clamped up to the minimum rather than producing a
         // negative gap that would overlap the Context control.
@@ -1119,7 +1121,10 @@ internal static class SelfTest
         renderer.TransparencyOverride=100;
         using var clear=new Bitmap(scene.Width,scene.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         Check("clear endpoint renders successfully",renderer.RenderInto(clear,false),true);
-        Check("transparency changes material pixels without changing layout",frosted.GetPixel(200,350).ToArgb()!=clear.GetPixel(200,350).ToArgb(),true);
+        // Clarity follows the Windows "Transparency effects" setting: with it off, or in high
+        // contrast, every surface is opaque by design and the slider changes nothing.
+        var clarityApplies=DesktopMaterial.TransparencyEnabled&&!SystemInformation.HighContrast;
+        Check("transparency changes material pixels only when Windows allows it",frosted.GetPixel(200,350).ToArgb()!=clear.GetPixel(200,350).ToArgb(),clarityApplies);
         Check("zero clarity hover cannot change the tint endpoint",GlassAppearance.ControlTint(0,true)==100,true);
         foreach(var dark in new[]{false,true})
         foreach(var hovered in new[]{false,true})
@@ -1144,7 +1149,7 @@ internal static class SelfTest
                 if(black.GetPixel(x,y).ToArgb()!=white.GetPixel(x,y).ToArgb()){same=false;break;}
             Check($"zero clarity ignores backdrop for panel and both buttons dark={dark} hover={hovered}",same,true);
             using var clearBlack=Endpoint(Color.Black,100);using var clearWhite=Endpoint(Color.White,100);
-            Check($"clear endpoint still reveals backdrop dark={dark} hover={hovered}",clearBlack.GetPixel(150,120)!=clearWhite.GetPixel(150,120),true);
+            Check($"clear endpoint reveals backdrop only when Windows allows it dark={dark} hover={hovered}",clearBlack.GetPixel(150,120)!=clearWhite.GetPixel(150,120),clarityApplies);
         }
         Console.Out.WriteLine($"  optical backend: {(renderer.GpuAccelerated ? "GPU" : "CPU")}; warm shader frame: {renderer.LastFrameMs:0.0} ms");
     }

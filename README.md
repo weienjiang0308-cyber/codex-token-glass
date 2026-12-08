@@ -1,4 +1,4 @@
-# Codex Token Glass（V2.0 终极版）
+# Codex Token Glass（V2.1）
 
 为 Windows 版 Codex 桌面端打造的独立贴附状态条与 iOS 风格交互控制面板：实时显示输出速度（`tok/s`）、Token 用量、缓存命中率，以及按天/周/月汇总的用量统计。
 
